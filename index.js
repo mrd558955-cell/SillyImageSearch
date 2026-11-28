@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.80.2';
+const VERSION = '2.81.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -66,6 +66,7 @@ const DEFAULT_IMPORTANCE_PROMPT = 'These pictures are the items of one {{kind}} 
 const DEFAULT_OWN_TAGS_PROMPT = 'Each picture of a {{kind}} was tagged on its own by an image board, then described by someone looking at it. For each item below, list only those of its own tags that nothing in its description shows: not in any words, and not as something that clearly goes with it. Tags never match a description word for word and descriptions leave out small things, so be generous: when the description shows the thing a tag names, or something close to it, the tag is shown. Judge each item on its own description only.{{hints}}\n\n{{items}}\n\nReply with one line per item and nothing else, like:\nItem 1: none\nItem 2: a_tag, another_tag';
 const DEFAULT_SCENE_READ_PROMPT = 'A roleplay continues, and a saved picture will be shown with the next reply. Read the story and the newest message, and say what kind of picture fits that moment. Judge the moment itself, not what happened earlier in the story.\n\nStory so far:\n{{story}}\n\nNewest message:\n{{message}}\n\nReply with these lines only, choosing only from the choices given, and write none when a line does not apply:\nRating: one of {{ratings}}. How strong the moment is, judging nudity and sex but also violence, blood and anything disturbing. general: fine for anyone (talking, walking, eating, a calm moment). sensitive: mild (suggestive, a fight without injuries, a little blood). questionable: strong (partial nudity, wounds, real violence). explicit: R-18 (sex, gore, graphic violence).\nPose: one or two of {{poses}}\nMood: one or two of {{moods}}{{#fields}}\n{{fields}}{{/fields}}';
 const DEFAULT_APPEARANCE_RULE = '(Write a line for {{user}} every time, even when nothing about them changed, then one line for each other character in the scene.)';
+const DEFAULT_APPEARANCE_MEASURES = 'After the tag, write the exact measurement in brackets whenever the field has one, for example Height: average (5\'11) or Age: adult (32). Keep the same measurements from reply to reply and change them only when the story does (a growth spurt, weight lost, muscle gained).';
 const DEFAULT_LANE_NOTE = 'Each picture says why it is on this list: "looks" (the people look right), "what happens" (the moment fits) or "both". A picture that fits both is usually the best; a "what happens" picture may still be the best when the moment fits much better.';
 const DEFAULT_CAST_PROMPT = 'Below is {{what}} from a roleplay. List every person it describes: people only, not places, groups, items, or creatures without a name. For each person give their name, the other names the text uses for them, and copy word for word every sentence that says how they look (age, body, face, hair, eyes, skin, scars, clothes). Use "" for looks when nothing is written about how they look.{{#entries}} Give the number of the entry each person comes from.{{/entries}}\n\nReply with only a JSON array, like this:\n[{"name": "Mira", "aliases": ["the healer"], "looks": "A tall woman with short red hair and a scar on her chin."{{#entries}}, "entry": 3{{/entries}}}]\nReply [] when it describes no person.\n\n{{text}}';
 const OLD_VISION_PROMPTS = ['The user of a roleplay is about to show this picture in the story. In 2 to 4 sentences, describe what it shows so a writer who cannot see it can refer to it: who or what is in it, their build, skin, hair, clothing, striking features, what they are doing and the mood. Describe only what is visible. Do not invent names or story. The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nTags: {{tags}}', 'The user of a roleplay is about to show this picture in the story. Describe what it shows so a writer who cannot see it can refer to it: who or what is in it, their build, skin, hair, clothing, striking features, what they are doing and the mood. Describe only what is visible. Do not invent names or story. The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nReply in exactly this format:\nDescription: 2 to 4 sentences\nKeywords: 5 to 8 plain everyday words a story would use for what is in it, separated by commas, e.g. orc, axe, armor, scar, warrior\n\nTags: {{tags}}', 'The user of a roleplay is about to show this picture in the story. Describe it for a writer who cannot see it, so they can refer to it in detail. Describe only what is visible; do not invent names or story. Ignore any writing in the picture (speech bubbles, captions, signs, signatures, watermarks); only mention sound effects written as onomatopoeia, such as "BOOM". The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nReply in exactly this format:\nVisual: 2 to 3 sentences on how each person or creature looks and what stands out: build, skin, hair, clothing, gear and distinctive features. Give the approximate size of people and important things, by comparison (taller than the doorway, a sword as long as her arm) or by measurement (about 2 m tall).\nExpression: 1 sentence on the face, gaze, posture and body language, and the emotion they show.\nAction: 1 to 2 sentences on what is happening.\nAtmosphere: 1 sentence on the mood of the picture.\nFraming: 1 sentence on the shot: close-up, portrait, upper body or full body, the angle, and where the person is in the picture.\nKeywords: 5 to 8 plain everyday words a story would use for what is in it, separated by commas\n\nTags: {{tags}}', 'The user of a roleplay is about to show this picture in the story. Describe it for a writer who cannot see it, so they can refer to it in detail. Describe only what is visible; do not invent names or story. Ignore any writing in the picture (speech bubbles, captions, signs, signatures, watermarks); only mention sound effects written as onomatopoeia, such as "BOOM". The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nReply in exactly this format:\nVisual: 2 to 3 sentences on how each person or creature looks and what stands out: build, skin, hair, clothing, gear and distinctive features. Give the approximate size of people and important things, by comparison (taller than the doorway, a sword as long as her arm) or by measurement (about 2 m tall).\nExpression: 1 sentence on the face, gaze, posture and body language, and the emotion they show.\nAction: 1 to 2 sentences on what is happening.\nAtmosphere: 1 sentence on the mood of the picture.\nFraming: 1 sentence on the shot: close-up, portrait, upper body or full body, the angle, and where the person is in the picture.\nKeywords: 6 to 10 plain everyday words a story would use for what is in it and what is happening, with the action as a verb (walking, fighting), separated by commas\n\nTags: {{tags}}', 'The user of a roleplay is about to show this picture in the story. Describe it for a writer who cannot see it, so they can refer to it in detail. Describe only what is visible; do not invent names or story. Ignore any writing in the picture (speech bubbles, captions, signs, signatures, watermarks); only mention sound effects written as onomatopoeia, such as "BOOM". The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nReply in exactly this format:\nVisual: 2 to 3 sentences on how each person or creature looks and what stands out. For each person always give their skin colour and hair colour (and eye colour when it can be seen), then build, clothing, gear and distinctive features. Give the approximate size of people and important things, by comparison (taller than the doorway, a sword as long as her arm) or by measurement (about 2 m tall).\nExpression: 1 sentence on the face, gaze, posture and body language, and the emotion they show.\nAction: 1 to 2 sentences on what is happening.\nAtmosphere: 1 sentence on the mood of the picture.\nFraming: 1 sentence on the shot: close-up, portrait, upper body or full body, the angle, and where the person is in the picture.\nKeywords: 6 to 10 plain everyday words a story would use for what is in it and what is happening, with the action as a verb (walking, fighting), separated by commas\n\nTags: {{tags}}', 'The user of a roleplay is about to show this picture in the story. Describe it for a writer who cannot see it, so they can refer to it in detail. Describe only what is visible; do not invent names or story. Ignore any writing in the picture (speech bubbles, captions, signs, signatures, watermarks); only mention sound effects written as onomatopoeia, such as "BOOM". The picture\'s image-board tags are below; use them as hints but trust the picture.\n\nReply in exactly this format:\nVisual: 2 to 3 sentences on how each person or creature looks and what stands out. For each person always give how old they look (child under about 13, teen 13 to 17, young adult 18 to 25, adult 26 to 39, middle-aged 40 to 59, or old), their skin colour and hair colour (and eye colour when it can be seen), then build, clothing, gear and distinctive features. Give the approximate size of people and important things, by comparison (taller than the doorway, a sword as long as her arm) or by measurement (about 2 m tall).\nExpression: 1 sentence on the face, gaze, posture and body language, and the emotion they show.\nAction: 1 to 2 sentences on what is happening.\nAtmosphere: 1 sentence on the mood of the picture.\nFraming: 1 sentence on the shot: close-up, portrait, upper body or full body, the angle, and where the person is in the picture.\nKeywords: 6 to 10 plain everyday words a story would use for what is in it and what is happening, with the action as a verb (walking, fighting), separated by commas\n\nTags: {{tags}}'];
@@ -171,6 +172,7 @@ const DEFAULTS = {
     castTracker: true,
     fillAppearance: true,
     appearanceRule: DEFAULT_APPEARANCE_RULE,
+    appearanceMeasures: DEFAULT_APPEARANCE_MEASURES,
     cardCasts: {},
     lorePeople: {},
     ownTagsPrompt: DEFAULT_OWN_TAGS_PROMPT,
@@ -13558,14 +13560,29 @@ function appearanceRule() {
     return rule ? fillNames(rule) : '';
 }
 
+function appearanceMeasures() {
+    return String(settings().appearanceMeasures ?? DEFAULT_APPEARANCE_MEASURES).trim();
+}
+
+function measurable(category) {
+    if (!category) {
+        return false;
+    }
+    if ((category.tags || []).some(tag => (tag.words || []).some(word => /^#\d+-\d+$/.test(word)) || /\d/.test(tagMeaning(tag)))) {
+        return true;
+    }
+    return /height|tall|age|weight|build|body|muscle|size|bust|chest|breast|waist|hip|length/i.test(`${category.id} ${category.label}`);
+}
+
 function appearanceTemplate() {
-    const line = `- [Name] | ${appearanceFields().map(field => `${field.label}: [${field.category ? `${field.hint} or N/A` : field.hint}]`).join(' | ')}`;
-    const rule = appearanceRule();
-    return rule ? `${line}\n${rule}` : line;
+    const measures = appearanceMeasures();
+    const line = `- [Name] | ${appearanceFields().map(field => `${field.label}: [${field.category ? `${field.hint}${measures && measurable(field.category) ? ' + (exact measure)' : ''} or N/A` : field.hint}]`).join(' | ')}`;
+    const rules = [appearanceRule(), measures ? `(${measures.replace(/^\(|\)$/g, '')})` : ''].filter(Boolean);
+    return [line, ...rules].join('\n');
 }
 
 function appearanceBlock() {
-    return `<details><summary>👗 APPEARANCE</summary><br>${appearanceTemplate().replace('- [Name]', '- <b>[Name]</b>').replace('\n', '<br>')}<br></details>`;
+    return `<details><summary>👗 APPEARANCE</summary><br>${appearanceTemplate().replace('- [Name]', '- <b>[Name]</b>').replace(/\n/g, '<br>')}<br></details>`;
 }
 
 function fillAppearanceTemplate() {
@@ -13643,6 +13660,8 @@ function lookExtras(names) {
         const value = look.fields[field.key];
         return value && !NOT_APPLICABLE.test(value) && !valuesIn(field.category, String(value).toLowerCase().replace(/_/g, ' ')).length;
     }).map(field => `${field.label}: ${look.fields[field.key]}`);
+    const measured = fields.filter(field => field.category && !unmatched.some(line => line.startsWith(`${field.label}:`))).filter(field => /\d/.test(String(look.fields[field.key] || '')) && !NOT_APPLICABLE.test(look.fields[field.key])).map(field => `${field.label}: ${look.fields[field.key]}`);
+    unmatched.push(...measured);
     const other = look.fields[OTHER_LOOK_FIELD.key];
     return [...unmatched, ...(other && !NOT_APPLICABLE.test(other) ? [other] : [])].join('; ').slice(0, 800);
 }
@@ -20475,6 +20494,12 @@ function buildSettings() {
                                 <small class="stis-help">Goes under the example line of the appearance template ({{getglobalvar::stisAppearanceTemplate}} and the filled template). {{user}} and {{char}} are filled in. Empty = no rule: the AI decides who gets a line.</small>
                                 <div id="st_imagesearch_appearance_rule_reset" class="menu_button">Reset this rule</div>
                             </details>
+                            <details class="stis-prompt-parts">
+                                <summary class="stis-label">Exact measurements in the appearance block</summary>
+                                <textarea id="st_imagesearch_appearance_measures" class="text_pole" rows="4"></textarea>
+                                <small class="stis-help">Goes under the template, and fields with a size or a number (height, age, build, your fields with numbers in their tag descriptions…) get "+ (exact measure)". The measurements are kept with each look, a new one counts as a change, and the AI that picks pictures sees them. Empty = tags only.</small>
+                                <div id="st_imagesearch_appearance_measures_reset" class="menu_button">Reset this rule</div>
+                            </details>
                             <small class="stis-help">A card that describes several people (an RPG) is split into one character each. Characters count for pictures when they are in the scene: named in the last two messages, their lorebook entry just used, or on screen in the newest tracker line (Body: Off-screen means not there). Each card and lorebook is read once (one request each, with the tag profile), again only when it changes; a new character from the tracker gets its looks from the message where the story introduced them.</small>
                             <details class="stis-prompt-parts">
                                 <summary class="stis-label">Prompt for finding characters</summary>
@@ -20917,6 +20942,17 @@ function buildSettings() {
     bind('st_imagesearch_cast_tracker', 'castTracker', 'checked');
     bind('st_imagesearch_fill_appearance', 'fillAppearance', 'checked');
     bind('st_imagesearch_appearance_rule', 'appearanceRule', 'value', () => {
+        publishLookFields();
+        fillAppearanceTemplate();
+    });
+    bind('st_imagesearch_appearance_measures', 'appearanceMeasures', 'value', () => {
+        publishLookFields();
+        fillAppearanceTemplate();
+    });
+    document.getElementById('st_imagesearch_appearance_measures_reset').addEventListener('click', () => {
+        s.appearanceMeasures = DEFAULT_APPEARANCE_MEASURES;
+        document.getElementById('st_imagesearch_appearance_measures').value = DEFAULT_APPEARANCE_MEASURES;
+        save();
         publishLookFields();
         fillAppearanceTemplate();
     });

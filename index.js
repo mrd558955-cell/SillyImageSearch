@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.81.1';
+const VERSION = '2.81.2';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -3637,8 +3637,9 @@ function gridMedia(root, animate) {
     }, { root, rootMargin: '600px 0px' }) : null;
     const playing = new Set();
     const waiting = new Set();
+    let paused = false;
     const play = img => {
-        if (document.hidden) {
+        if (document.hidden || paused) {
             waiting.add(img);
             return;
         }
@@ -3687,7 +3688,7 @@ function gridMedia(root, animate) {
             playing.clear();
             return;
         }
-        [...waiting].slice(0, most).forEach(img => {
+        [...waiting].slice(0, most - playing.size).forEach(img => {
             waiting.delete(img);
             play(img);
         });
@@ -3697,6 +3698,18 @@ function gridMedia(root, animate) {
     }
     return {
         animates: Boolean(player) && most > 0,
+        pause() {
+            paused = true;
+            playing.forEach(img => {
+                stop(img);
+                waiting.add(img);
+            });
+            playing.clear();
+        },
+        resume() {
+            paused = false;
+            onHidden();
+        },
         add(img, moves) {
             if (moves) {
                 moving.add(img);
@@ -17599,10 +17612,20 @@ async function openPicker(initialTags = null, focus = null) {
         }
     }
 
+    function coverGrids(on) {
+        ui.root.classList.toggle('stis-previewing', on);
+        if (on) {
+            libMedia?.pause();
+        } else {
+            libMedia?.resume();
+        }
+    }
+
     function closePreview() {
         releaseMedia(ui.preview);
         ui.preview.innerHTML = '';
         ui.preview.hidden = true;
+        coverGrids(false);
         previewState = null;
     }
 
@@ -17732,6 +17755,7 @@ async function openPicker(initialTags = null, focus = null) {
         const below = el('div', 'stis-preview-more');
         ui.preview.append(main, below);
         ui.preview.hidden = false;
+        coverGrids(true);
         return { bar, img, link, main, below };
     }
 
@@ -19727,6 +19751,7 @@ async function openPicker(initialTags = null, focus = null) {
         releaseMedia(ui.preview);
         ui.preview.innerHTML = '';
         ui.preview.hidden = true;
+        coverGrids(false);
         previewState = null;
         if (lib) {
             renderLibrary();

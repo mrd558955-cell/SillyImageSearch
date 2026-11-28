@@ -185,8 +185,11 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     background: var(--SmartThemeBlurTintColor);
-    backdrop-filter: blur(8px);
     z-index: 2;
+}
+
+.stis-previewing .stis-grid {
+    visibility: hidden;
 }
 
 .stis-preview-main {

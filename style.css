@@ -2692,3 +2692,21 @@ textarea.stis-sent-prompt-text {
     color: var(--SmartThemeQuoteColor, #e18a24);
     font-weight: bold;
 }
+
+.stis-cell.stis-nothumb {
+    background: var(--black30a, rgba(0, 0, 0, 0.3));
+}
+
+.stis-cell.stis-nothumb::after {
+    content: "\f04b";
+    font-family: "Font Awesome 6 Free";
+    font-weight: 900;
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 1.6em;
+    opacity: 0.6;
+    pointer-events: none;
+}

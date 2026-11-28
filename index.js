@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.81.0';
+const VERSION = '2.81.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -146,6 +146,7 @@ const DEFAULTS = {
     keepLibraryFiles: true,
     libraryBackups: [],
     libAnimate: true,
+    libPlaying: 6,
     pickMix: true,
     describeRules: '',
     boardNote: '',
@@ -3451,7 +3452,7 @@ function waitFor(target, event, ms = 8000) {
 const THUMB_SHORT = 360;
 const LIB_PLAYING = 6;
 const THUMB_LONG = 1080;
-const thumbs = { db: null, made: new Map(), queue: [], running: 0 };
+const thumbs = { db: null, made: new Map(), queue: [], running: 0, failed: new Set() };
 
 function thumbDb() {
     if (!thumbs.db) {
@@ -3582,10 +3583,18 @@ async function pruneThumbs() {
     }
 }
 
-function showThumb(img, url) {
+function showThumb(img, url, moving = false) {
     img.dataset.full = url || '';
     if (!url || !String(url).startsWith('/user/')) {
         img.src = url || '';
+        return;
+    }
+    if (thumbs.failed.has(url)) {
+        if (moving) {
+            img.closest('.stis-cell')?.classList.add('stis-nothumb');
+        } else {
+            img.src = url;
+        }
         return;
     }
     thumbFor(url).then(src => {
@@ -3594,25 +3603,46 @@ function showThumb(img, url) {
             img.src = src;
         }
     }).catch(error => {
-        if (img.dataset.full === url && error?.message !== 'closed' && !img.dataset.playing) {
+        if (error?.message === 'closed') {
+            return;
+        }
+        thumbs.failed.add(url);
+        if (img.dataset.full !== url || img.dataset.playing) {
+            return;
+        }
+        if (moving) {
+            img.closest('.stis-cell')?.classList.add('stis-nothumb');
+        } else {
             img.src = url;
         }
     });
 }
 
+function libPlaying() {
+    const value = Number(settings().libPlaying);
+    return Number.isFinite(value) ? Math.max(0, Math.min(12, Math.round(value))) : LIB_PLAYING;
+}
+
 function gridMedia(root, animate) {
     const watching = typeof IntersectionObserver === 'function';
+    const most = libPlaying();
+    const moving = new WeakSet();
     const lazy = watching ? new IntersectionObserver(seen => {
         seen.forEach(item => {
             if (item.isIntersecting) {
                 lazy.unobserve(item.target);
-                showThumb(item.target, item.target.dataset.full);
+                showThumb(item.target, item.target.dataset.full, moving.has(item.target));
             }
         });
     }, { root, rootMargin: '600px 0px' }) : null;
     const playing = new Set();
     const waiting = new Set();
     const play = img => {
+        if (document.hidden) {
+            waiting.add(img);
+            return;
+        }
+        img.closest('.stis-cell')?.classList.remove('stis-nothumb');
         img.dataset.playing = '1';
         img.src = img.dataset.full;
         playing.add(img);
@@ -3621,13 +3651,16 @@ function gridMedia(root, animate) {
         delete img.dataset.playing;
         if (img.dataset.thumb) {
             img.src = img.dataset.thumb;
+        } else {
+            img.removeAttribute('src');
+            img.closest('.stis-cell')?.classList.add('stis-nothumb');
         }
     };
     const player = animate && watching ? new IntersectionObserver(seen => {
         seen.forEach(item => {
             const img = item.target;
             if (item.isIntersecting) {
-                if (playing.size < LIB_PLAYING) {
+                if (playing.size < most) {
                     play(img);
                 } else {
                     waiting.add(img);
@@ -3645,22 +3678,44 @@ function gridMedia(root, animate) {
             }
         });
     }, { root, threshold: 0.4 }) : null;
+    const onHidden = () => {
+        if (document.hidden) {
+            playing.forEach(img => {
+                stop(img);
+                waiting.add(img);
+            });
+            playing.clear();
+            return;
+        }
+        [...waiting].slice(0, most).forEach(img => {
+            waiting.delete(img);
+            play(img);
+        });
+    };
+    if (player) {
+        document.addEventListener('visibilitychange', onHidden);
+    }
     return {
-        animates: Boolean(player),
+        animates: Boolean(player) && most > 0,
         add(img, moves) {
+            if (moves) {
+                moving.add(img);
+            }
             if (lazy) {
                 lazy.observe(img);
             } else {
-                showThumb(img, img.dataset.full);
+                showThumb(img, img.dataset.full, moves);
             }
-            if (moves && player) {
+            if (moves && player && most > 0) {
                 player.observe(img);
             }
         },
         close() {
             lazy?.disconnect();
             player?.disconnect();
+            document.removeEventListener('visibilitychange', onHidden);
             playing.forEach(stop);
+            playing.forEach(img => img.removeAttribute('src'));
             playing.clear();
             waiting.clear();
         },
@@ -20277,6 +20332,11 @@ function buildSettings() {
                     <div class="stis-section-body">
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_savelocal"> <span>Save picked pictures</span></label><small class="stis-help">Into SillyTavern. Needs the CORS proxy or the image fetcher.</small></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_keep"> <span>Keep them in the library</span></label></div>
+                        <div class="stis-set">
+                            <label class="checkbox_label"><input type="checkbox" id="st_imagesearch_lib_animate"> <span>Play GIFs in the library grid</span></label>
+                            <div class="st-imagesearch-row"><span>GIFs playing at once</span><input type="number" min="0" max="12" id="st_imagesearch_lib_playing" class="text_pole"></div>
+                            <small class="stis-help">Only GIFs on screen play; the others show a small still. Big GIFs are heavy for the phone: lower this if the library makes Firefox slow. Off, they play only in the preview.</small>
+                        </div>
                         <div class="stis-set"><div class="stis-label">Library backups</div><div id="st_imagesearch_backups" class="stis-backups"></div><div id="st_imagesearch_backup_now" class="menu_button">Back up now</div><small class="stis-help">The last 3 copies of the library: descriptions, roles, locks and notes, not the picture files. A copy is made at the first save after 12 hours (not when the library suddenly lost most of its pictures). Restore puts one back; the library as it was is kept in imagesearch-library-before-restore.json.</small></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_lib_animate"> <span>Play GIFs in the library</span></label><small class="stis-help">Only the ones on screen play (6 at most); the others show a small still copy, so a big library does not run the phone out of memory. Off: still copies only, with a play badge, the lightest.</small></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_keep_files"> <span>Keep library files when a picture is deleted from a message</span></label><small class="stis-help">SillyTavern's "Delete media from message?" ticks "Also delete files from server" by default. On: it is unticked when the message has a picture from your library, so the library keeps its file (tick it to delete anyway). If a library file is gone, open the picture on its site in the picker and tap "Download again": it comes back with its description.</small></div>
@@ -20797,6 +20857,8 @@ function buildSettings() {
     bind('st_imagesearch_debug', 'debug', 'checked');
     bind('st_imagesearch_describe', 'describe', 'checked');
     bind('st_imagesearch_keep', 'keepLibrary', 'checked');
+    bind('st_imagesearch_lib_animate', 'libAnimate', 'checked');
+    bind('st_imagesearch_lib_playing', 'libPlaying', 'number');
     bind('st_imagesearch_keep_files', 'keepLibraryFiles', 'checked');
     bind('st_imagesearch_lib_animate', 'libAnimate', 'checked');
     const backupBox = document.getElementById('st_imagesearch_backups');

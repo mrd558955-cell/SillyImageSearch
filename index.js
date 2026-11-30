@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.83.1';
+const VERSION = '2.84.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -13122,6 +13122,7 @@ function cleanCategory(raw) {
         from: String(raw?.from || id).split(',').map(field => slug(field)).filter(Boolean),
         tagText: typeof raw?.tags === 'string' ? raw.tags : (Array.isArray(raw?.tags) ? raw.tags.map(tag => `${tag.name}: ${(tag.words || []).join(', ')}`).join('\n') : ''),
         closeText: String(raw?.close || ''),
+        list: Boolean(raw?.list),
         pick: raw?.scope === 'picture' ? Math.max(0, Math.min(8, Math.round(Number(raw?.pick) || 0))) : 0,
         line: raw?.scope === 'picture' ? String(raw?.line || '').trim().slice(0, 600) : '',
         points: { match: number(points.match, 3), close: number(points.close, 0), different: number(points.different, -3), missing: number(points.missing, -1) },
@@ -13690,6 +13691,98 @@ function listEditor(kind, onChange) {
         changed();
     });
     box.appendChild(reset);
+    paint();
+    return box;
+}
+
+function listWords(text) {
+    const lines = String(text || '').split('\n').map(line => line.trim()).filter(Boolean);
+    return (lines.some(line => line.includes(':')) ? lines : lines.flatMap(line => line.split(',')).map(word => word.trim()).filter(Boolean)).join('\n');
+}
+
+function customListEditor(raw, onChange, onDelete) {
+    const box = el('details', 'stis-cat stis-cat-list');
+    box.dataset.id = raw.id;
+    const summary = el('summary', 'stis-cat-head');
+    const enabled = el('input');
+    enabled.type = 'checkbox';
+    enabled.checked = raw.enabled !== false;
+    enabled.title = 'Use this list';
+    enabled.addEventListener('click', event => event.stopPropagation());
+    const title = el('span', 'stis-cat-title');
+    const paint = () => {
+        title.textContent = ` ${raw.label || raw.id} · pick up to ${raw.pick || 1} · the picture`;
+    };
+    summary.append(enabled, title);
+    box.appendChild(summary);
+    const changed = () => {
+        paint();
+        onChange();
+    };
+    enabled.addEventListener('change', () => {
+        raw.enabled = enabled.checked;
+        changed();
+    });
+    const field = (label, input, hint) => {
+        const line = el('div', 'st-imagesearch-row stis-cat-row');
+        line.append(el('span', '', label), input);
+        box.appendChild(line);
+        if (hint) {
+            box.appendChild(el('small', 'stis-cat-hint', hint));
+        }
+        return input;
+    };
+    const name = el('input', 'text_pole');
+    name.type = 'text';
+    name.value = raw.label || '';
+    name.addEventListener('input', () => {
+        raw.label = name.value;
+        raw.question = name.value;
+        raw.id = slug(name.value) || raw.id;
+        changed();
+    });
+    field('Name', name, 'Also its field name on the cards and in the filters. Renaming it means the cards need an update.');
+    box.appendChild(el('div', 'stis-cat-label', 'Values, one per line or separated by commas'));
+    const words = el('textarea', 'text_pole stis-cat-area');
+    words.value = raw.words ?? String(raw.tags || '');
+    words.addEventListener('input', () => {
+        raw.words = words.value;
+        raw.tags = listWords(words.value);
+        changed();
+    });
+    box.appendChild(words);
+    box.appendChild(el('small', 'stis-cat-hint', 'Plain words, like the pose and mood lists. Changing them means the cards need an update ("Update cards" asks only for this list).'));
+    const pick = el('input', 'text_pole');
+    pick.type = 'number';
+    pick.min = '1';
+    pick.max = '8';
+    pick.value = raw.pick || 1;
+    pick.addEventListener('input', () => {
+        raw.pick = Math.max(1, Math.min(8, Math.round(Number(pick.value) || 1)));
+        changed();
+    });
+    field('Pick up to', pick, 'How many the card keeps, most relevant first.');
+    const points = el('input', 'text_pole');
+    points.type = 'number';
+    points.value = raw.points?.match ?? 4;
+    points.addEventListener('input', () => {
+        raw.points = { match: Number(points.value) || 0, close: 0, different: 0, missing: 0 };
+        changed();
+    });
+    field('Points when it matches', points, 'Added when the scene read or your message names one of the picture\'s values.');
+    box.appendChild(el('div', 'stis-cat-label', 'Its line in the filing prompt (optional)'));
+    const line = el('textarea', 'text_pole stis-cat-area');
+    line.value = raw.line || '';
+    line.placeholder = 'pick one or two, only from this list, most relevant first: {{values}}';
+    line.addEventListener('input', () => {
+        raw.line = line.value;
+        changed();
+    });
+    box.appendChild(line);
+    box.appendChild(el('small', 'stis-cat-hint', 'Your own wording, like the Poses and Moods lines of the filing prompt. {{values}} is replaced by the values. Empty: "<name>; pick up to N, most relevant first, only from: …".'));
+    const remove = el('div', 'menu_button stis-cat-delete', 'Delete list');
+    confirmClicks(remove, 'Delete list', 'Tap again to delete', () => onDelete());
+    box.appendChild(remove);
     paint();
     return box;
 }
@@ -20837,7 +20930,8 @@ function buildSettings() {
                             <small class="stis-help">Each category is a field on the filing cards and look sheets, with the points it is worth. Changing points needs nothing; changing tags or questions needs "Update cards".</small>
                             <div id="st_imagesearch_cats"></div>
                             <div class="st-imagesearch-row">
-                                <div id="st_imagesearch_cat_add" class="menu_button">+ Add category</div>
+                                <div id="st_imagesearch_list_add" class="menu_button">+ Add list (like pose and mood)</div>
+                                <div id="st_imagesearch_cat_add" class="menu_button">+ Add category (looks)</div>
                                 <div id="st_imagesearch_cat_update" class="menu_button" title="Ask the tag model only for the changed categories">Update cards</div>
                             </div>
                             <small id="st_imagesearch_cat_status"></small>
@@ -21443,18 +21537,27 @@ function buildSettings() {
     };
     const drawCats = (openLast = false) => {
         catBox.innerHTML = '';
-        catBox.appendChild(listEditor('pose', catChanged));
-        catBox.appendChild(listEditor('mood', catChanged));
-        const stored = storedCategories();
-        stored.forEach(raw => catBox.appendChild(categoryEditor(raw, catChanged, () => {
+        const remove = raw => () => {
             const list = storedCategories();
             list.splice(list.indexOf(raw), 1);
             categoriesChanged();
             save();
             drawCats();
             catStatus.textContent = categoryStatus();
-        })));
-        if (openLast && catBox.lastElementChild) {
+        };
+        const stored = storedCategories();
+        catBox.appendChild(el('div', 'stis-cat-group', 'Lists, like pose and mood: the AI picks values for the whole picture'));
+        catBox.appendChild(listEditor('pose', catChanged));
+        catBox.appendChild(listEditor('mood', catChanged));
+        stored.filter(raw => raw.list).forEach(raw => catBox.appendChild(customListEditor(raw, catChanged, remove(raw))));
+        catBox.appendChild(el('div', 'stis-cat-group', 'Categories: looks of each person, compared with the characters'));
+        stored.filter(raw => !raw.list).forEach(raw => catBox.appendChild(categoryEditor(raw, catChanged, remove(raw))));
+        if (typeof openLast === 'string') {
+            const fresh = catBox.querySelector(`.stis-cat-list[data-id="${openLast}"]`);
+            if (fresh) {
+                fresh.open = true;
+            }
+        } else if (openLast && catBox.lastElementChild) {
             catBox.lastElementChild.open = true;
         }
     };
@@ -21464,6 +21567,19 @@ function buildSettings() {
             drawCats();
             catStatus.textContent = categoryStatus();
         }
+    });
+    document.getElementById('st_imagesearch_list_add').addEventListener('click', () => {
+        const list = storedCategories();
+        let n = 1;
+        while (list.some(raw => slug(raw.id) === `list-${n}`)) {
+            n++;
+        }
+        const raw = { list: true, id: `list-${n}`, label: `list ${n}`, question: `list ${n}`, scope: 'picture', against: 'message', type: 'match', must: false, judge: true, enabled: true, phrase: '{value}', from: '', tags: '', words: '', close: '', pick: 2, line: '', points: { match: 4, close: 0, different: 0, missing: 0 } };
+        list.push(raw);
+        categoriesChanged();
+        save();
+        drawCats(raw.id);
+        catStatus.textContent = categoryStatus();
     });
     document.getElementById('st_imagesearch_cat_add').addEventListener('click', () => {
         const list = storedCategories();

@@ -2713,3 +2713,10 @@ textarea.stis-sent-prompt-text {
     opacity: 0.6;
     pointer-events: none;
 }
+
+.stis-cat-group {
+    margin: 8px 0 2px;
+    font-weight: bold;
+    opacity: 0.85;
+    font-size: 0.9em;
+}

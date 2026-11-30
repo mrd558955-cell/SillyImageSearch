@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.82.0';
+const VERSION = '2.83.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -12192,7 +12192,7 @@ function cleanCard(card) {
     const scene = {};
     for (const [key, value] of Object.entries(card.scene && typeof card.scene === 'object' ? card.scene : {}).slice(0, 16)) {
         const field = slug(key);
-        const clean = text(value).toLowerCase();
+        const clean = String(Array.isArray(value) ? value.join(', ') : value ?? '').replace(/\s+/g, ' ').trim().slice(0, 200).toLowerCase();
         if (field && clean && !EMPTY_VALUE.test(clean)) {
             scene[field] = clean;
         }
@@ -12209,8 +12209,8 @@ function cleanCard(card) {
         scene,
         ...(Number.isFinite(count) && count >= 0 && count <= 30 ? { count } : {}),
         ...(RATING_LEVELS.includes(rating) ? { rating } : {}),
-        pose: asList(card.pose, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, 4),
-        mood: asList(card.mood, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, 3),
+        pose: asList(card.pose, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, listPick('pose')),
+        mood: asList(card.mood, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, listPick('mood')),
         place: text(card.place).toLowerCase(),
         framing: text(card.framing).toLowerCase(),
         moments: asList(card.moments, ';').map(item => item.toLowerCase().slice(0, 80)).slice(0, 6),
@@ -12243,10 +12243,23 @@ function needsCard(entry) {
 }
 
 const PLACEHOLDER = /from the list/i;
+const LIST_PICK = { pose: 4, mood: 3 };
+const LIST_POINTS = { pose: 4, mood: 4 };
+
+function listPick(kind) {
+    const value = Number(settings()[`${kind}Pick`]);
+    return Number.isFinite(value) && value >= 1 ? Math.min(8, Math.round(value)) : LIST_PICK[kind];
+}
+
+function listPoints(kind) {
+    const value = Number(settings()[`${kind}Points`]);
+    return Number.isFinite(value) ? value : LIST_POINTS[kind];
+}
 
 function listsMark() {
     const s = settings();
-    return String(hashText(`${listSetting(s.poseList || DEFAULT_POSES).join(',')}|${listSetting(s.moodList || DEFAULT_MOODS).join(',')}`));
+    const picks = listPick('pose') !== LIST_PICK.pose || listPick('mood') !== LIST_PICK.mood ? `|${listPick('pose')}|${listPick('mood')}` : '';
+    return String(hashText(`${listSetting(s.poseList || DEFAULT_POSES).join(',')}|${listSetting(s.moodList || DEFAULT_MOODS).join(',')}${picks}`));
 }
 
 function staleLists(entry) {
@@ -12294,8 +12307,8 @@ async function requestPoseUpdate(batch) {
             return;
         }
         const n = Number(item.n) || index + 1;
-        const pose = fitToList(asList(item.pose, ','), poses).slice(0, 4);
-        const mood = fitToList(asList(item.mood, ','), moods).slice(0, 3);
+        const pose = fitToList(asList(item.pose, ','), poses).slice(0, listPick('pose'));
+        const mood = fitToList(asList(item.mood, ','), moods).slice(0, listPick('mood'));
         if (n >= 1 && n <= batch.length && !updates.has(n) && (pose.length || mood.length)) {
             updates.set(n, { pose, mood });
         }
@@ -12394,12 +12407,53 @@ function categoryHint(category) {
 }
 
 function categoryExample(category) {
+    if (category.pick) {
+        return category.pick > 1 ? [`the most relevant ${category.label} from the list`, `the next ${category.label} from the list`] : [`a ${category.label} from the list`];
+    }
     const tags = category.tags.map(tag => tag.name);
     return category.type === 'scale' ? tags[Math.floor(tags.length / 2)] || '' : tags[0] || '';
 }
 
+function pickHint(category) {
+    if (category.line) {
+        return fillTemplate(category.line, { values: category.tags.map(tag => tagWithMeaning(tag)).join(', ') });
+    }
+    return `${category.question}; pick up to ${category.pick}${category.pick > 1 ? ', most relevant first' : ''}, only from: ${category.tags.map(tag => tagWithMeaning(tag)).join(', ')}`;
+}
+
 function cardFieldRules(list) {
-    return list.map(category => `  "${category.id}": ${categoryHint(category)}`).join('\n');
+    return list.map(category => `  "${category.id}": ${category.pick ? pickHint(category) : categoryHint(category)}`).join('\n');
+}
+
+function pickValues(category, raw) {
+    const names = category.tags.map(tag => tag.name);
+    const out = [];
+    for (const value of asList(Array.isArray(raw) ? raw : String(raw ?? ''), /[;,]/).map(item => item.toLowerCase())) {
+        if (PLACEHOLDER.test(value) || EMPTY_VALUE.test(value)) {
+            continue;
+        }
+        const hit = fitToList([value], names)[0] || valuesIn(category, value)[0];
+        if (hit && !out.includes(hit)) {
+            out.push(hit);
+        }
+    }
+    return out.slice(0, category.pick || 8);
+}
+
+function pickScene(scene) {
+    const out = { ...(scene || {}) };
+    for (const category of sceneCategories().filter(item => item.pick)) {
+        if (out[category.id] === undefined) {
+            continue;
+        }
+        const values = pickValues(category, out[category.id]);
+        if (values.length) {
+            out[category.id] = values.join(', ');
+        } else {
+            delete out[category.id];
+        }
+    }
+    return out;
 }
 
 function intensityWords(level) {
@@ -12421,7 +12475,8 @@ function itemPlace(entry) {
 function meaningText(entry) {
     const card = entry.card;
     const action = String(entry.sections?.action || '').replace(/\s+/g, ' ').trim();
-    return [itemPlace(entry), `${cardWho(card)}.`, card.pose.length ? `Pose: ${card.pose.join(', ')}.` : '', card.mood.length ? `Mood: ${card.mood.join(', ')}.` : '', card.place ? `Place: ${card.place}.` : '', card.moments.length ? `Story moments: ${card.moments.join('; ')}.` : '', action].filter(Boolean).join(' ').slice(0, 1200);
+    const scene = sceneCategories().filter(category => card.scene?.[category.id]).map(category => `${category.label[0].toUpperCase()}${category.label.slice(1)}: ${card.scene[category.id]}.`);
+    return [itemPlace(entry), `${cardWho(card)}.`, card.pose.length ? `Pose: ${card.pose.join(', ')}.` : '', card.mood.length ? `Mood: ${card.mood.join(', ')}.` : '', ...scene, card.place ? `Place: ${card.place}.` : '', card.moments.length ? `Story moments: ${card.moments.join('; ')}.` : '', action].filter(Boolean).join(' ').slice(0, 1200);
 }
 
 function cardSource(entry) {
@@ -12469,7 +12524,7 @@ function parseCards(text, count, poses, moods) {
         }
         const pose = fitToList(asList(item.pose, ','), poses);
         const mood = fitToList(asList(item.mood, ','), moods);
-        const card = cleanCard({ ...item, pose: pose.length ? pose : asList(item.pose, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2), mood: mood.length ? mood : asList(item.mood, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2) });
+        const card = cleanCard({ ...item, scene: pickScene(item.scene), pose: pose.length ? pose : asList(item.pose, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2), mood: mood.length ? mood : asList(item.mood, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2) });
         if (card && (card.people.length || card.pose.length || card.moments.length)) {
             cards.set(n, card);
         }
@@ -12575,7 +12630,7 @@ function applyCategoryUpdate(entry, update, list) {
     });
     const scene = update.scene && typeof update.scene === 'object' ? update.scene : {};
     list.filter(category => category.scope === 'picture').forEach(category => {
-        const value = String(scene[category.id] ?? '').trim().toLowerCase().slice(0, 80);
+        const value = category.pick ? pickValues(category, scene[category.id]).join(', ') : String(scene[category.id] ?? '').trim().toLowerCase().slice(0, 80);
         card.scene[category.id] = EMPTY_VALUE.test(value) ? '' : value;
     });
     list.forEach(category => {
@@ -13066,6 +13121,8 @@ function cleanCategory(raw) {
         from: String(raw?.from || id).split(',').map(field => slug(field)).filter(Boolean),
         tagText: typeof raw?.tags === 'string' ? raw.tags : (Array.isArray(raw?.tags) ? raw.tags.map(tag => `${tag.name}: ${(tag.words || []).join(', ')}`).join('\n') : ''),
         closeText: String(raw?.close || ''),
+        pick: raw?.scope === 'picture' ? Math.max(0, Math.min(8, Math.round(Number(raw?.pick) || 0))) : 0,
+        line: raw?.scope === 'picture' ? String(raw?.line || '').trim().slice(0, 600) : '',
         points: { match: number(points.match, 3), close: number(points.close, 0), different: number(points.different, -3), missing: number(points.missing, -1) },
     };
 }
@@ -13119,7 +13176,7 @@ function categories() {
                 const [low, high] = word.slice(1).split('-').map(Number);
                 return { tag: tag.name, low, high };
             }));
-            category.hash = String(hashText(JSON.stringify([category.id, category.question, category.scope, category.type, category.tags, ...(category.side !== SIDE_DEFAULT.includes(category.id) ? [category.side] : []), ...(category.tags.some(tag => tagMeaning(tag)) ? ['meanings shown'] : [])])));
+            category.hash = String(hashText(JSON.stringify([category.id, category.question, category.scope, category.type, category.tags, ...(category.side !== SIDE_DEFAULT.includes(category.id) ? [category.side] : []), ...(category.tags.some(tag => tagMeaning(tag)) ? ['meanings shown'] : []), ...(category.pick ? ['pick', category.pick] : []), ...(category.line ? ['line', category.line] : [])])));
             list.push(category);
         }
         const enabled = list.filter(category => category.enabled);
@@ -13549,6 +13606,7 @@ function categoryEditor(raw, onChange, onDelete) {
     text('from', 'Read from fields', 'Card fields to read, separated by commas. Empty means its own field.', '');
     area('tags', 'Tags, one per line', '"tag: words that count as it, more words". For an ordered scale, put them in order. "#13-17" counts numbers.');
     area('close', 'Close pairs, one per line', '"black ~ brown" uses the close points, "black ~ brown: -1" sets them.');
+
     const points = el('div', 'stis-cat-points');
     raw.points = { match: 3, close: 0, different: -3, missing: 0, ...(raw.points || {}) };
     for (const [key, label] of [['match', 'match'], ['close', 'close'], ['different', 'different'], ['missing', 'not on the picture']]) {
@@ -13565,10 +13623,73 @@ function categoryEditor(raw, onChange, onDelete) {
     }
     box.appendChild(el('div', 'stis-cat-label', 'Points'));
     box.appendChild(points);
+    const pick = el('input', 'text_pole');
+    pick.type = 'number';
+    pick.min = '0';
+    pick.max = '8';
+    pick.value = raw.pick || 0;
+    pick.addEventListener('input', () => {
+        raw.pick = Math.max(0, Math.min(8, Math.round(Number(pick.value) || 0)));
+        changed();
+    });
+    row('Pick up to', pick, 'Only for the whole picture. 0: one value as usual. 1 or more: the AI picks up to that many tags, most relevant first, like pose and mood (4 for poses, 3 for moods).');
+    area('line', 'Prompt line (optional)', 'Only for the whole picture. Replaces this category\'s line in the filing prompt, the way you can reword the pose and mood lines. {{values}} is replaced by the tags, for example: "pick one or two camera angles, only from this list, most relevant first: {{values}}". Empty: a line made from the question and the tags.');
     const remove = el('div', 'menu_button stis-cat-delete', 'Delete category');
     confirmClicks(remove, 'Delete category', 'Tap again to delete', () => onDelete());
     box.appendChild(remove);
     paintTitle();
+    return box;
+}
+
+function listEditor(kind, onChange) {
+    const s = settings();
+    const key = `${kind}List`;
+    const fallback = kind === 'pose' ? DEFAULT_POSES : DEFAULT_MOODS;
+    const box = el('details', 'stis-cat stis-cat-list');
+    const summary = el('summary', 'stis-cat-head');
+    const title = el('span', 'stis-cat-title');
+    const paint = () => {
+        title.textContent = ` ${kind} · pick up to ${listPick(kind)} · the picture · built in, cannot be deleted`;
+    };
+    summary.appendChild(title);
+    box.appendChild(summary);
+    const changed = () => {
+        paint();
+        onChange();
+    };
+    const number = (setting, label, value, hint) => {
+        const line = el('div', 'st-imagesearch-row stis-cat-row');
+        const input = el('input', 'text_pole');
+        input.type = 'number';
+        input.value = value;
+        input.addEventListener('input', () => {
+            s[setting] = Number(input.value);
+            changed();
+        });
+        line.append(el('span', '', label), input);
+        box.appendChild(line);
+        box.appendChild(el('small', 'stis-cat-hint', hint));
+    };
+    box.appendChild(el('div', 'stis-cat-label', `${kind === 'pose' ? 'Poses' : 'Moods'}, one per line or separated by commas`));
+    const words = el('textarea', 'text_pole stis-cat-area');
+    words.value = s[key] || fallback;
+    words.addEventListener('input', () => {
+        s[key] = words.value;
+        changed();
+    });
+    box.appendChild(words);
+    box.appendChild(el('small', 'stis-cat-hint', `Plain words. Changing the list marks the cards filed before: "Update cards" then asks only for their ${kind === 'pose' ? 'poses and moods' : 'moods and poses'}.`));
+    number(`${kind}Pick`, 'Pick up to', listPick(kind), 'How many the card keeps, in the order the AI gives them. Say the same in your filing prompt.');
+    number(`${kind}Points`, 'Points when the scene read matches', listPoints(kind), 'Added when the scene read picks one of the picture\'s values (before "Scene read strength").');
+    box.appendChild(el('small', 'stis-cat-hint', `Its line in the filing prompt is the one with {{${kind === 'pose' ? 'poses' : 'moods'}}} under Filing prompts → Making cards: reword it there.`));
+    const reset = el('div', 'menu_button', `Reset the ${kind} list`);
+    confirmClicks(reset, `Reset the ${kind} list`, 'Tap again to reset', () => {
+        s[key] = fallback;
+        words.value = fallback;
+        changed();
+    });
+    box.appendChild(reset);
+    paint();
     return box;
 }
 
@@ -14491,7 +14612,7 @@ function sceneReadFields() {
 function sceneReadPrompt(message) {
     const cut = sceneCut(message);
     const story = cut ? `(The newest message starts a new scene with "${cut}": what happened before does not count.)` : storyLines() || '(start of the story)';
-    const fields = sceneReadFields().map(category => `${category.label}: ${category.type === 'each' ? 'any of' : 'one of'} ${category.tags.map(tag => tagWithMeaning(tag).replace(/_/g, ' ')).join(', ')}`).join('\n');
+    const fields = sceneReadFields().map(category => `${category.label}: ${category.pick ? `up to ${category.pick} of` : category.type === 'each' ? 'any of' : 'one of'} ${category.tags.map(tag => tagWithMeaning(tag).replace(/_/g, ' ')).join(', ')}`).join('\n');
     return fillTemplate(String(settings().sceneReadPrompt || DEFAULT_SCENE_READ_PROMPT), {
         story,
         message: message || '(no new message: the story simply continues)',
@@ -14572,14 +14693,14 @@ function sceneFit(view, read, fromMessage = new Map()) {
         parts.push('no rating on the card 0');
     }
     const pose = read.pose.filter(item => (card.pose || []).includes(item));
-    if (pose.length) {
-        score += 4;
-        parts.push(`pose ${pose.join('/')} ✓ +4`);
+    if (pose.length && listPoints('pose')) {
+        score += listPoints('pose');
+        parts.push(`pose ${pose.join('/')} ✓ ${signed(listPoints('pose'))}`);
     }
     const mood = read.mood.filter(item => (card.mood || []).includes(item));
-    if (mood.length) {
-        score += 4;
-        parts.push(`mood ${mood.join('/')} ✓ +4`);
+    if (mood.length && listPoints('mood')) {
+        score += listPoints('mood');
+        parts.push(`mood ${mood.join('/')} ✓ ${signed(listPoints('mood'))}`);
     }
     for (const category of sceneReadFields()) {
         const wanted = read.scene.get(category.id) || [];
@@ -20719,14 +20840,6 @@ function buildSettings() {
                             <small class="stis-help">Filled in: {{rules}} (the lines of "Making cards" that hold {{poses}} or {{moods}}, so your wording is used), {{pictures}}.</small>
                             <div id="st_imagesearch_pose_update_prompt_reset" class="menu_button">Reset this prompt</div>
                         </details>
-                        <details class="stis-set">
-                            <summary>Pose and mood lists</summary>
-                            <div class="stis-label">Poses the filing cards use</div>
-                            <textarea id="st_imagesearch_poses" class="text_pole"></textarea>
-                            <div class="stis-label">Moods the filing cards use</div>
-                            <textarea id="st_imagesearch_moods" class="text_pole"></textarea>
-                            <div id="st_imagesearch_lists_reset" class="menu_button">Reset both lists</div>
-                        </details>
                     </div>
                 </details>
                 <details class="stis-section" data-section="advanced">
@@ -21276,8 +21389,6 @@ function buildSettings() {
         save();
     });
     document.getElementById('st_imagesearch_meaning_test').addEventListener('click', () => testMeaning(document.getElementById('st_imagesearch_meaning_test_out')));
-    bind('st_imagesearch_poses', 'poseList');
-    bind('st_imagesearch_moods', 'moodList');
     document.getElementById('st_imagesearch_sheets_show').addEventListener('click', async () => {
         const box = document.getElementById('st_imagesearch_sheets');
         box.innerHTML = '';
@@ -21297,6 +21408,8 @@ function buildSettings() {
     };
     const drawCats = (openLast = false) => {
         catBox.innerHTML = '';
+        catBox.appendChild(listEditor('pose', catChanged));
+        catBox.appendChild(listEditor('mood', catChanged));
         const stored = storedCategories();
         stored.forEach(raw => catBox.appendChild(categoryEditor(raw, catChanged, () => {
             const list = storedCategories();
@@ -21399,13 +21512,6 @@ function buildSettings() {
         save();
         drawCats();
         catStatus.textContent = categoryStatus();
-    });
-    document.getElementById('st_imagesearch_lists_reset').addEventListener('click', () => {
-        s.poseList = DEFAULT_POSES;
-        s.moodList = DEFAULT_MOODS;
-        document.getElementById('st_imagesearch_poses').value = DEFAULT_POSES;
-        document.getElementById('st_imagesearch_moods').value = DEFAULT_MOODS;
-        save();
     });
     document.getElementById('st_imagesearch_cards_run').addEventListener('click', async () => {
         await loadLibrary();

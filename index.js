@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.81.2';
+const VERSION = '2.82.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -40,7 +40,8 @@ const DEFAULT_SHOW_RULE = 'This chat app can show real pictures to the user: whe
 const DEFAULT_SPELL_PROMPT = 'On image boards, the same thing is often tagged differently on each site. The tag "{{tag}}"{{#meaning}} ({{meaning}}){{/meaning}} is not used on {{site}}. Which one of these {{site}} tags means the same thing? Pick one only if it really is the same thing, not just something related or a part of it.\n\n{{candidates}}\n\nReply with the one tag exactly as written. If none of them is the same thing, reply with the tag {{site}} most likely uses for it instead, or none if you do not know.';
 const DEFAULT_CARD_PROMPT = 'You are filing the pictures of a roleplay picture library, so the right picture can be found quickly later. For each picture below you get its description and tags. Fill one filing card per picture.\n\nPoses (pick one or two, only from this list): {{poses}}\nMoods (pick one or two, only from this list): {{moods}}\n\ncount: how many people the description counts, including anyone only partly in view (an arm from the shadows, someone behind her).\nrating: how strong the picture is, judging everything it shows: nudity and sex, but also violence, blood, gore, cruelty and anything disturbing. \"general\": fine for anyone. \"sensitive\": mild (suggestive clothes or poses, a fight without injuries, a little blood). \"questionable\": strong (partial nudity, sexual suggestion, wounds, real violence). \"explicit\": R-18 (sex, exposed private parts, gore, graphic violence or cruelty). Take the strongest thing in the picture.\n\npeople: everyone the description counts, at most 6, the main person first. Each person has:\n  \"role\": \"main\" for the one person the description spends the most on, \"side\" for the other people, \"background\" for bystanders, crowds and anyone small or blurry far behind\n  \"view\": \"full\", or \"partly\" when only part of them is in view\n  \"seen\": for someone partly in view, a few words for what is seen (\"only a muscular arm\", \"a shadow behind her\"), else \"\"\nFor the main person, fill:\n{{fields}}\nFor side people and people partly in view, fill only these, from the little the description says about them, and leave the rest out:\n{{sidefields}}\n{{#scene}}Each picture also has \"scene\" with these fields:\n{{scene}}\n{{/scene}}\nRules:\n- Take every field only from what the description or the tags say; never guess. Use \"\" for what is not shown.\n- moments: 3 to 5 short story moments this picture could illustrate, written the way a story would say them (\"after being shoved\", \"first meeting\", \"winning a fight\").\n- place and framing: a few words each.\n\nPictures:\n{{pictures}}';
 const DEFAULT_CARD_UPDATE_PROMPT = 'You are updating the filing cards of a roleplay picture library. For each picture below you get its description, its tags and the people already on its card. Fill only these fields.\n{{#fields}}For each of those people, in the same order (for side people and people partly in view, only the fields marked side, from what the description says about them):\n{{fields}}\n{{/fields}}{{#scene}}For the picture, under \"scene\":\n{{scene}}\n{{/scene}}Take every field only from what the description or the tags say; never guess. Use \"\" for what is not shown.\n\nPictures:\n{{pictures}}';
-const PROMPT_PARTS = { gifNote: DEFAULT_GIF_NOTE, describeRules: DEFAULT_DESCRIBE_RULES, boardNote: DEFAULT_BOARD_NOTE, againPrompt: DEFAULT_AGAIN_PROMPT, loopNote: DEFAULT_LOOP_NOTE, oneMoving: DEFAULT_ONE_MOVING, forcePrompt: DEFAULT_FORCE_PROMPT, leadPrompt: DEFAULT_LEAD_PROMPT, showRule: DEFAULT_SHOW_RULE, spellPrompt: DEFAULT_SPELL_PROMPT, cardPrompt: DEFAULT_CARD_PROMPT, cardUpdatePrompt: DEFAULT_CARD_UPDATE_PROMPT };
+const DEFAULT_POSE_UPDATE_PROMPT = 'You are updating the filing cards of a roleplay picture library: only the pose and the mood of each picture. For each picture below you get its description and its tags.\n\n{{rules}}\n\nPictures:\n{{pictures}}';
+const PROMPT_PARTS = { gifNote: DEFAULT_GIF_NOTE, describeRules: DEFAULT_DESCRIBE_RULES, boardNote: DEFAULT_BOARD_NOTE, againPrompt: DEFAULT_AGAIN_PROMPT, loopNote: DEFAULT_LOOP_NOTE, oneMoving: DEFAULT_ONE_MOVING, forcePrompt: DEFAULT_FORCE_PROMPT, leadPrompt: DEFAULT_LEAD_PROMPT, showRule: DEFAULT_SHOW_RULE, spellPrompt: DEFAULT_SPELL_PROMPT, cardPrompt: DEFAULT_CARD_PROMPT, cardUpdatePrompt: DEFAULT_CARD_UPDATE_PROMPT, poseUpdatePrompt: DEFAULT_POSE_UPDATE_PROMPT };
 
 function fillTemplate(text, values) {
     let out = String(text);
@@ -133,6 +134,7 @@ const DEFAULTS = {
     spellPrompt: '',
     cardPrompt: '',
     cardUpdatePrompt: '',
+    poseUpdatePrompt: '',
     looksWeight: 100,
     sendRatings: { general: true, sensitive: true, questionable: true, explicit: true },
     spellAi: true,
@@ -12119,7 +12121,9 @@ function asList(value, separator = /[;,]/) {
 function fitToList(values, allowed) {
     const out = [];
     for (const value of values.map(item => item.toLowerCase())) {
-        const hit = allowed.find(item => item === value) || allowed.find(item => value.includes(item) || (value.length >= 4 && item.includes(value)));
+        const inside = allowed.filter(item => new RegExp(`(^|[^a-z])${item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`).test(value)).sort((a, b) => b.length - a.length);
+        const around = value.length >= 4 ? allowed.filter(item => item.includes(value)).sort((a, b) => a.length - b.length) : [];
+        const hit = allowed.find(item => item === value) || inside[0] || around[0];
         if (hit && !out.includes(hit)) {
             out.push(hit);
         }
@@ -12205,7 +12209,7 @@ function cleanCard(card) {
         scene,
         ...(Number.isFinite(count) && count >= 0 && count <= 30 ? { count } : {}),
         ...(RATING_LEVELS.includes(rating) ? { rating } : {}),
-        pose: asList(card.pose, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, 3),
+        pose: asList(card.pose, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, 4),
         mood: asList(card.mood, ',').map(item => item.toLowerCase().slice(0, 40)).slice(0, 3),
         place: text(card.place).toLowerCase(),
         framing: text(card.framing).toLowerCase(),
@@ -12236,6 +12240,67 @@ function cardBasis(entry) {
 
 function needsCard(entry) {
     return Boolean(entry.description) && (!entry.card || (!entry.card.edited && (entry.card.basis !== cardBasis(entry) || (entry.card.v || 1) < CARD_VERSION)));
+}
+
+const PLACEHOLDER = /from the list/i;
+
+function listsMark() {
+    const s = settings();
+    return String(hashText(`${listSetting(s.poseList || DEFAULT_POSES).join(',')}|${listSetting(s.moodList || DEFAULT_MOODS).join(',')}`));
+}
+
+function staleLists(entry) {
+    return Boolean(entry.card) && !entry.card.edited && entry.card.lists !== listsMark();
+}
+
+function poseRules() {
+    const lines = promptPart('cardPrompt').split('\n').filter(line => /\{\{(poses|moods)\}\}/.test(line));
+    const s = settings();
+    return fillTemplate(lines.length ? lines.join('\n') : 'Poses (pick one or two, only from this list): {{poses}}\nMoods (pick one or two, only from this list): {{moods}}', {
+        poses: listSetting(s.poseList || DEFAULT_POSES).join(', '),
+        moods: listSetting(s.moodList || DEFAULT_MOODS).join(', '),
+    });
+}
+
+async function requestPoseUpdate(batch) {
+    const s = settings();
+    const service = ctx().ConnectionManagerRequestService;
+    if (!service || !s.tagProfile) {
+        throw new Error('no tag profile is chosen in the Image Search settings');
+    }
+    const poses = listSetting(s.poseList || DEFAULT_POSES);
+    const moods = listSetting(s.moodList || DEFAULT_MOODS);
+    const example = { n: 1, pose: ['the most relevant pose from the list', 'the next pose from the list'], mood: ['a mood from the list'] };
+    const prompt = `${fillTemplate(promptPart('poseUpdatePrompt'), { rules: poseRules(), pictures: picturesBlock(batch) })}\n\nReply with only a JSON array, one object per picture, like this:\n${JSON.stringify([example])}`;
+    const result = await modelRequest(service, s.tagProfile, service.constructPrompt([{ role: 'user', content: prompt }], s.tagProfile), 100 + batch.length * 60, { stream: false, extractData: true, includePreset: false, includeInstruct: true }, samplers(0.2));
+    const cleaned = replyText(result).replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?/gi, '');
+    let items = [];
+    try {
+        const start = cleaned.indexOf('[');
+        const end = cleaned.lastIndexOf(']');
+        items = start >= 0 && end > start ? JSON.parse(cleaned.slice(start, end + 1)) : [];
+    } catch {
+        items = [...cleaned.matchAll(/\{[^{}]*\}/g)].map(match => {
+            try {
+                return JSON.parse(match[0]);
+            } catch {
+                return null;
+            }
+        }).filter(Boolean);
+    }
+    const updates = new Map();
+    (Array.isArray(items) ? items : []).forEach((item, index) => {
+        if (!item || typeof item !== 'object') {
+            return;
+        }
+        const n = Number(item.n) || index + 1;
+        const pose = fitToList(asList(item.pose, ','), poses).slice(0, 4);
+        const mood = fitToList(asList(item.mood, ','), moods).slice(0, 3);
+        if (n >= 1 && n <= batch.length && !updates.has(n) && (pose.length || mood.length)) {
+            updates.set(n, { pose, mood });
+        }
+    });
+    return { updates, cut: looksCut(cleaned) };
 }
 
 function staleCategories(entry) {
@@ -12404,7 +12469,7 @@ function parseCards(text, count, poses, moods) {
         }
         const pose = fitToList(asList(item.pose, ','), poses);
         const mood = fitToList(asList(item.mood, ','), moods);
-        const card = cleanCard({ ...item, pose: pose.length ? pose : asList(item.pose, ',').slice(0, 2), mood: mood.length ? mood : asList(item.mood, ',').slice(0, 2) });
+        const card = cleanCard({ ...item, pose: pose.length ? pose : asList(item.pose, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2), mood: mood.length ? mood : asList(item.mood, ',').filter(value => !PLACEHOLDER.test(value)).slice(0, 2) });
         if (card && (card.people.length || card.pose.length || card.moments.length)) {
             cards.set(n, card);
         }
@@ -12442,7 +12507,7 @@ async function requestCards(batch) {
     const people = personCategories();
     const scene = sceneCategories();
     const sidePeople = people.filter(category => category.side);
-    const example = { n: 1, count: 2, rating: 'general', people: [{ role: 'main', view: 'full', seen: '', ...Object.fromEntries(people.map(category => [category.id, categoryExample(category)])) }, { role: 'side', view: 'partly', seen: 'only an arm', ...Object.fromEntries(sidePeople.map(category => [category.id, categoryExample(category)])) }], ...(scene.length ? { scene: Object.fromEntries(scene.map(category => [category.id, categoryExample(category)])) } : {}), pose: [poses[0] || 'standing'], mood: [moods[0] || 'calm'], place: 'forest at night', framing: 'full body', moments: ['after being shoved', 'losing a fight', 'an ambush'] };
+    const example = { n: 1, count: 2, rating: 'general', people: [{ role: 'main', view: 'full', seen: '', ...Object.fromEntries(people.map(category => [category.id, categoryExample(category)])) }, { role: 'side', view: 'partly', seen: 'only an arm', ...Object.fromEntries(sidePeople.map(category => [category.id, categoryExample(category)])) }], ...(scene.length ? { scene: Object.fromEntries(scene.map(category => [category.id, categoryExample(category)])) } : {}), pose: ['the most relevant pose from the list', 'the next pose from the list'], mood: ['a mood from the list'], place: 'forest at night', framing: 'full body', moments: ['after being shoved', 'losing a fight', 'an ambush'] };
     const prompt = `${fillTemplate(promptPart('cardPrompt'), {
         poses: poses.join(', '),
         moods: moods.join(', '),
@@ -12602,15 +12667,16 @@ async function fileCards({ only = null, loud = false } = {}) {
         }
         const full = only || (s.cards ? cardUnits().filter(entry => needsCard(entry) && (filing.failed.get(entry.unitKey || entry.id) || 0) < 2).sort((a, b) => (b.kind === 'sequence') - (a.kind === 'sequence') || (b.added || 0) - (a.added || 0)) : []);
         const light = only || !loud ? [] : cardUnits().filter(entry => !full.includes(entry) && staleCategories(entry).length);
-        if ((full.length || light.length) && !s.tagProfile) {
+        const listed = only || !loud ? [] : cardUnits().filter(entry => !full.includes(entry) && staleLists(entry));
+        if ((full.length || light.length || listed.length) && !s.tagProfile) {
             filing.error = 'Choose a tag profile to make filing cards.';
-        } else if (full.length || light.length) {
-            Object.assign(filing, { total: full.length + light.length, done: 0, made: 0, error: '', started: Date.now(), stage: 'cards', reasons: { cut: 0, left: 0, failed: 0 } });
-            const big = !only && full.length + light.length >= CARD_BATCH;
+        } else if (full.length || light.length || listed.length) {
+            Object.assign(filing, { total: full.length + light.length + listed.length, done: 0, made: 0, error: '', started: Date.now(), stage: 'cards', reasons: { cut: 0, left: 0, failed: 0 } });
+            const big = !only && full.length + light.length + listed.length >= CARD_BATCH;
             filing.bar = big || loud;
             filing.dismissed = false;
             if (big || loud) {
-                toastr.info(`Making filing cards for ${full.length + light.length} picture(s), so the AI can find the right one faster…`, 'Image Search');
+                toastr.info(`Making filing cards for ${full.length + light.length + listed.length} picture(s), so the AI can find the right one faster…`, 'Image Search');
             }
             paintCardStatus();
             const fill = (entry, n, result) => {
@@ -12618,7 +12684,7 @@ async function fileCards({ only = null, loud = false } = {}) {
                 if (!card) {
                     return false;
                 }
-                entry.card = { ...card, basis: cardBasis(entry), edited: false, v: CARD_VERSION, cats: categoryHashes() };
+                entry.card = { ...card, basis: cardBasis(entry), edited: false, v: CARD_VERSION, cats: categoryHashes(), lists: listsMark() };
                 filing.failed.delete(entry.unitKey || entry.id);
                 return true;
             };
@@ -12645,6 +12711,18 @@ async function fileCards({ only = null, loud = false } = {}) {
                         return false;
                     }
                     applyCategoryUpdate(entry, update, list);
+                    return true;
+                });
+                lightMissed += left.length;
+            }
+            if (listed.length && !filing.cancel) {
+                filing.stage = 'update';
+                const left = await fileBatches(listed, 20, requestPoseUpdate, (entry, n, result) => {
+                    const update = result.updates.get(n);
+                    if (!update || !entry.card) {
+                        return false;
+                    }
+                    entry.card = { ...entry.card, ...(update.pose.length ? { pose: update.pose } : {}), ...(update.mood.length ? { mood: update.mood } : {}), lists: listsMark() };
                     return true;
                 });
                 lightMissed += left.length;
@@ -13498,6 +13576,10 @@ function categoryStatus() {
     const stale = new Map();
     for (const entry of library.entries) {
         staleCategories(entry).forEach(category => stale.set(category.label, (stale.get(category.label) || 0) + 1));
+    }
+    const listed = cardUnits().filter(staleLists).length;
+    if (listed) {
+        stale.set('pose and mood', listed);
     }
     return stale.size ? `Cards to update: ${[...stale].map(([label, count]) => `${label} (${count})`).join(', ')}. Point changes need no update.` : 'Every card is up to date with the categories. Point changes need no update.';
 }
@@ -20632,6 +20714,10 @@ function buildSettings() {
                             <textarea id="st_imagesearch_card_update_prompt" class="text_pole" rows="6"></textarea>
                             <small class="stis-help">Filled in: {{fields}}, {{scene}}, {{pictures}}. {{#fields}}…{{/fields}} and {{#scene}}…{{/scene}}: only when there are some.</small>
                             <div id="st_imagesearch_card_update_prompt_reset" class="menu_button">Reset this prompt</div>
+                            <div class="stis-label">Updating pose and mood (after the pose or mood list changes)</div>
+                            <textarea id="st_imagesearch_pose_update_prompt" class="text_pole" rows="5"></textarea>
+                            <small class="stis-help">Filled in: {{rules}} (the lines of "Making cards" that hold {{poses}} or {{moods}}, so your wording is used), {{pictures}}.</small>
+                            <div id="st_imagesearch_pose_update_prompt_reset" class="menu_button">Reset this prompt</div>
                         </details>
                         <details class="stis-set">
                             <summary>Pose and mood lists</summary>
@@ -21119,7 +21205,7 @@ function buildSettings() {
     bind('st_imagesearch_hunt', 'huntTags', 'checked');
     bind('st_imagesearch_hunt_iqdb', 'huntIqdb', 'checked');
     bind('st_imagesearch_vision_prompt', 'visionPrompt');
-    [['st_imagesearch_gif_note', 'gifNote'], ['st_imagesearch_describe_rules', 'describeRules'], ['st_imagesearch_board_note', 'boardNote'], ['st_imagesearch_again_prompt', 'againPrompt'], ['st_imagesearch_loop_note', 'loopNote'], ['st_imagesearch_one_moving', 'oneMoving'], ['st_imagesearch_force_prompt', 'forcePrompt'], ['st_imagesearch_lead_prompt', 'leadPrompt'], ['st_imagesearch_show_rule', 'showRule'], ['st_imagesearch_spell_prompt', 'spellPrompt'], ['st_imagesearch_card_prompt', 'cardPrompt'], ['st_imagesearch_card_update_prompt', 'cardUpdatePrompt']].forEach(([id, key]) => {
+    [['st_imagesearch_gif_note', 'gifNote'], ['st_imagesearch_describe_rules', 'describeRules'], ['st_imagesearch_board_note', 'boardNote'], ['st_imagesearch_again_prompt', 'againPrompt'], ['st_imagesearch_loop_note', 'loopNote'], ['st_imagesearch_one_moving', 'oneMoving'], ['st_imagesearch_force_prompt', 'forcePrompt'], ['st_imagesearch_lead_prompt', 'leadPrompt'], ['st_imagesearch_show_rule', 'showRule'], ['st_imagesearch_spell_prompt', 'spellPrompt'], ['st_imagesearch_card_prompt', 'cardPrompt'], ['st_imagesearch_card_update_prompt', 'cardUpdatePrompt'], ['st_imagesearch_pose_update_prompt', 'poseUpdatePrompt']].forEach(([id, key]) => {
         const area = document.getElementById(id);
         area.value = promptPart(key);
         const changed = () => {
@@ -21249,7 +21335,7 @@ function buildSettings() {
             return;
         }
         await loadLibrary();
-        if (!cardUnits().some(entry => needsCard(entry) || staleCategories(entry).length)) {
+        if (!cardUnits().some(entry => needsCard(entry) || staleCategories(entry).length || staleLists(entry))) {
             toastr.info('Every card is up to date with the categories.', 'Image Search');
             return;
         }

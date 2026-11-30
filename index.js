@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.84.0';
+const VERSION = '2.84.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -16660,7 +16660,7 @@ function setThumbSource(img, item, fresh = false) {
 
 function setPreviewSource(img, item, onStill = null) {
     const site = item.siteFiles || {};
-    const moving = [item.anim, item.anim ? site.full : ''].filter(Boolean);
+    const moving = [item.anim, item.anim ? site.full : '', item.anim ? fetcherLink(item.anim) : ''].filter(Boolean);
     const settled = via => {
         if (item.anim && onStill && !moving.includes(via) && !(typeof via === 'function' && via.anim)) {
             onStill();
@@ -16678,7 +16678,7 @@ function setPreviewSource(img, item, onStill = null) {
         cycleSources(img, [...new Set([firstTry, item.anim ? () => firefoxImageUrl(item.img) : '', () => firefoxImageUrl(item.thumb), item.anim, item.img].filter(Boolean))], { loaded: settled });
         return;
     }
-    const sources = [...new Set([item.anim, item.anim ? site.full : '', item.img, site.img, fetcherLink(item.img), ...server, item.thumb, site.thumb, identified ? () => serverImageUrl(item.thumb) : ''].filter(Boolean))];
+    const sources = [...new Set([item.anim, item.anim ? site.full : '', item.anim ? fetcherLink(item.anim) : '', item.img, site.img, fetcherLink(item.img), ...server, item.thumb, site.thumb, identified ? () => serverImageUrl(item.thumb) : ''].filter(Boolean))];
     cycleSources(img, sources, { loaded: settled });
 }
 

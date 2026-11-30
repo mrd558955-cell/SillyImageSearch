@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.84.0';
+const VERSION = '2.83.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -12330,7 +12330,7 @@ function cardWho(card) {
 
 function cardLine(card) {
     const people = card.people.filter(person => person.role !== 'background');
-    const scene = sceneCategories().filter(category => category.judge && scores(category) && card.scene?.[category.id]).map(category => `${category.label}: ${valuesIn(category, card.scene[category.id]).join('/') || card.scene[category.id]}`);
+    const scene = sceneCategories().filter(category => category.judge && card.scene?.[category.id]).map(category => `${category.label}: ${valuesIn(category, card.scene[category.id]).join('/') || card.scene[category.id]}`);
     return [`Who: ${people.length ? people.map(judgeWho).join(' + ') : 'nobody'}`, card.pose.length ? `Pose: ${card.pose.join(', ')}` : '', card.mood.length ? `Mood: ${card.mood.join(', ')}` : '', ...scene].filter(Boolean).join(' | ');
 }
 
@@ -12476,7 +12476,7 @@ function itemPlace(entry) {
 function meaningText(entry) {
     const card = entry.card;
     const action = String(entry.sections?.action || '').replace(/\s+/g, ' ').trim();
-    const scene = sceneCategories().filter(category => scores(category) && card.scene?.[category.id]).map(category => `${category.label[0].toUpperCase()}${category.label.slice(1)}: ${card.scene[category.id]}.`);
+    const scene = sceneCategories().filter(category => card.scene?.[category.id]).map(category => `${category.label[0].toUpperCase()}${category.label.slice(1)}: ${card.scene[category.id]}.`);
     return [itemPlace(entry), `${cardWho(card)}.`, card.pose.length ? `Pose: ${card.pose.join(', ')}.` : '', card.mood.length ? `Mood: ${card.mood.join(', ')}.` : '', ...scene, card.place ? `Place: ${card.place}.` : '', card.moments.length ? `Story moments: ${card.moments.join('; ')}.` : '', action].filter(Boolean).join(' ').slice(0, 1200);
 }
 
@@ -13122,7 +13122,6 @@ function cleanCategory(raw) {
         from: String(raw?.from || id).split(',').map(field => slug(field)).filter(Boolean),
         tagText: typeof raw?.tags === 'string' ? raw.tags : (Array.isArray(raw?.tags) ? raw.tags.map(tag => `${tag.name}: ${(tag.words || []).join(', ')}`).join('\n') : ''),
         closeText: String(raw?.close || ''),
-        use: ['both', 'score', 'filter'].includes(raw?.use) ? raw.use : 'both',
         pick: raw?.scope === 'picture' ? Math.max(0, Math.min(8, Math.round(Number(raw?.pick) || 0))) : 0,
         line: raw?.scope === 'picture' ? String(raw?.line || '').trim().slice(0, 600) : '',
         points: { match: number(points.match, 3), close: number(points.close, 0), different: number(points.different, -3), missing: number(points.missing, -1) },
@@ -13199,14 +13198,6 @@ function categoriesVersion() {
 function personCategories() {
     categories();
     return categoryCache.person;
-}
-
-function scores(category) {
-    return category.use !== 'filter';
-}
-
-function filters(category) {
-    return category.use !== 'score';
 }
 
 function sceneCategories() {
@@ -13311,7 +13302,7 @@ function compareValues(category, picture, wanted) {
 
 function messageValues(message) {
     const text = withoutRuledOut(message);
-    return new Map(categories().filter(category => category.against !== 'character' && scores(category)).map(category => [category.id, valuesIn(category, text)]));
+    return new Map(categories().filter(category => category.against !== 'character').map(category => [category.id, valuesIn(category, text)]));
 }
 
 function wantedValues(category, member, fromMessage) {
@@ -13327,7 +13318,7 @@ function wantedValues(category, member, fromMessage) {
 
 function compareLooks(person, member, fromMessage = new Map()) {
     const out = { score: 0, wrong: '', parts: [] };
-    for (const category of personCategories().filter(scores)) {
+    for (const category of personCategories()) {
         const result = compareValues(category, personValues(category, person), wantedValues(category, member, fromMessage));
         out.score += result.score;
         out.parts.push(...result.parts);
@@ -13339,7 +13330,7 @@ function compareLooks(person, member, fromMessage = new Map()) {
 function knownLine(member, fromMessage = new Map()) {
     const known = [];
     const unknown = [];
-    for (const category of personCategories().filter(scores)) {
+    for (const category of personCategories()) {
         const values = wantedValues(category, member, fromMessage);
         const said = category.against !== 'character' && (fromMessage.get(category.id) || []).length;
         if (values.length) {
@@ -13353,7 +13344,7 @@ function knownLine(member, fromMessage = new Map()) {
 
 function sceneDetail(entry, fromMessage) {
     const out = { score: 0, notes: [] };
-    for (const category of sceneCategories().filter(scores)) {
+    for (const category of sceneCategories()) {
         const wanted = fromMessage.get(category.id) || [];
         if (!wanted.length) {
             continue;
@@ -13369,7 +13360,7 @@ function sceneDetail(entry, fromMessage) {
 
 function sideLooks(person, member, fromMessage = new Map()) {
     const out = { score: 0, parts: [] };
-    for (const category of personCategories().filter(item => item.side && scores(item))) {
+    for (const category of personCategories().filter(item => item.side)) {
         const result = compareValues(category, personValues(category, person), wantedValues(category, member, fromMessage));
         if (result.score > 0) {
             out.score += result.score;
@@ -13463,7 +13454,7 @@ function personHead(person) {
 function personText(person, { judged = false } = {}) {
     const parts = [];
     for (const category of personCategories()) {
-        if (judged && (!category.judge || !scores(category))) {
+        if (judged && !category.judge) {
             continue;
         }
         const values = judged ? personValues(category, person) : [];
@@ -13534,8 +13525,7 @@ function categoryEditor(raw, onChange, onDelete) {
     const title = el('span', 'stis-cat-title');
     const paintTitle = () => {
         const category = cleanCategory(raw);
-        title.textContent = category.use === 'filter' ? ` ${category.label} · library filters only · ${category.scope === 'picture' ? 'the picture' : 'each person'}` : ` ${category.label} · ${{ match: 'same tag', scale: 'ordered scale', each: 'each tag counts' }[category.type]} · ${category.scope === 'picture' ? 'the picture' : 'each person'}, compared with ${{ character: 'the character', message: 'your message', both: 'your message, else the character' }[category.against]}${category.use === 'score' ? ' · scoring only' : ''}`;
-        box.classList.toggle('stis-cat-filtering', category.use === 'filter');
+        title.textContent = ` ${category.label} · ${{ match: 'same tag', scale: 'ordered scale', each: 'each tag counts' }[category.type]} · ${category.scope === 'picture' ? 'the picture' : 'each person'}, compared with ${{ character: 'the character', message: 'your message', both: 'your message, else the character' }[category.against]}`;
     };
     summary.append(enabled, title);
     box.appendChild(summary);
@@ -13604,24 +13594,19 @@ function categoryEditor(raw, onChange, onDelete) {
         box.appendChild(input);
         box.appendChild(el('small', 'stis-cat-hint', hint));
     };
-    const scoring = node => node?.classList.add('stis-cat-scoring');
-    choice('use', 'Used for', { both: 'scoring and library filters', score: 'scoring only (counts when pictures are picked, no library filter)', filter: 'library filters only (filed on the cards, no points)' }, 'both');
     text('label', 'Name');
     text('id', 'Field name on the cards', 'Changing it means the cards need an update.');
     text('question', 'Question for the AI', 'What the AI should look for, in a few words.');
     choice('scope', 'Applies to', { person: 'each person', picture: 'the whole picture' }, 'person');
-    scoring(choice('against', 'Compared with', { character: 'the character (look sheet)', message: 'your message', both: 'your message when it says, else the character' }, 'character').parentElement);
-    scoring(choice('type', 'Type', { match: 'same tag counts', scale: 'ordered scale (one step apart is close)', each: 'each tag of the character counts' }, 'match').parentElement);
+    choice('against', 'Compared with', { character: 'the character (look sheet)', message: 'your message', both: 'your message when it says, else the character' }, 'character');
+    choice('type', 'Type', { match: 'same tag counts', scale: 'ordered scale (one step apart is close)', each: 'each tag of the character counts' }, 'match');
     check('must', 'Must match: a different tag means the person is not the character', false);
-    scoring(box.lastElementChild);
     check('side', 'Also for side people and people only partly in view (they can only add points)', SIDE_DEFAULT.includes(slug(raw.id || raw.label)));
     check('judge', 'Show it to the AI that picks', true);
-    scoring(box.lastElementChild);
     text('phrase', 'Reads as', '{value} is replaced by the tag, for example "{value} hair".', '{value}');
     text('from', 'Read from fields', 'Card fields to read, separated by commas. Empty means its own field.', '');
     area('tags', 'Tags, one per line', '"tag: words that count as it, more words". For an ordered scale, put them in order. "#13-17" counts numbers.');
     area('close', 'Close pairs, one per line', '"black ~ brown" uses the close points, "black ~ brown: -1" sets them.');
-    [...box.children].slice(-3).forEach(scoring);
 
     const points = el('div', 'stis-cat-points');
     raw.points = { match: 3, close: 0, different: -3, missing: 0, ...(raw.points || {}) };
@@ -13639,7 +13624,6 @@ function categoryEditor(raw, onChange, onDelete) {
     }
     box.appendChild(el('div', 'stis-cat-label', 'Points'));
     box.appendChild(points);
-    [...box.children].slice(-2).forEach(scoring);
     const pick = el('input', 'text_pole');
     pick.type = 'number';
     pick.min = '0';
@@ -14413,7 +14397,7 @@ function castPlan(options = pickOptions) {
 }
 
 function sheetCategories() {
-    return personCategories().filter(category => category.against !== 'message' && scores(category));
+    return personCategories().filter(category => category.against !== 'message');
 }
 
 function sheetHashes() {
@@ -14623,7 +14607,7 @@ function sceneStrength() {
 }
 
 function sceneReadFields() {
-    return sceneCategories().filter(category => category.tags?.length && scores(category));
+    return sceneCategories().filter(category => category.tags?.length);
 }
 
 function sceneReadPrompt(message) {
@@ -15036,10 +15020,10 @@ function cardFacets(entry) {
 function readFacets(entry) {
     const keys = [];
     const people = entry.card.people.filter(person => person.role !== 'background');
-    for (const category of personCategories().filter(filters)) {
+    for (const category of personCategories()) {
         people.forEach(person => personValues(category, person).forEach(value => keys.push(`${category.id}:${value}`)));
     }
-    for (const category of sceneCategories().filter(filters)) {
+    for (const category of sceneCategories()) {
         valuesIn(category, entry.card.scene?.[category.id] || '').forEach(value => keys.push(`${category.id}:${value}`));
     }
     entry.card.pose.forEach(value => keys.push(`pose:${value}`));
@@ -20854,12 +20838,6 @@ function buildSettings() {
                             <div id="st_imagesearch_cats"></div>
                             <div class="st-imagesearch-row">
                                 <div id="st_imagesearch_cat_add" class="menu_button">+ Add category</div>
-                                <div id="st_imagesearch_cat_add_use" class="stis-cat-add-use" hidden>
-                                    <small class="stis-help">What is it for?</small>
-                                    <div class="menu_button" data-use="score">Scoring: counts when pictures are picked</div>
-                                    <div class="menu_button" data-use="filter">Filtering: a library filter, no points</div>
-                                    <div class="menu_button" data-use="both">Both</div>
-                                </div>
                                 <div id="st_imagesearch_cat_update" class="menu_button" title="Ask the tag model only for the changed categories">Update cards</div>
                             </div>
                             <small id="st_imagesearch_cat_status"></small>
@@ -21487,24 +21465,18 @@ function buildSettings() {
             catStatus.textContent = categoryStatus();
         }
     });
-    const addUse = document.getElementById('st_imagesearch_cat_add_use');
     document.getElementById('st_imagesearch_cat_add').addEventListener('click', () => {
-        addUse.hidden = !addUse.hidden;
-    });
-    addUse.querySelectorAll('[data-use]').forEach(button => button.addEventListener('click', () => {
-        addUse.hidden = true;
-        const use = button.dataset.use;
         const list = storedCategories();
         let n = 1;
         while (list.some(raw => slug(raw.id) === `category-${n}`)) {
             n++;
         }
-        list.push({ use, id: `category-${n}`, label: `category ${n}`, question: 'what to look for', scope: 'person', against: 'character', type: 'match', must: false, judge: true, enabled: true, phrase: '{value}', from: '', tags: '', close: '', points: { match: 3, close: 0, different: -3, missing: 0 } });
+        list.push({ id: `category-${n}`, label: `category ${n}`, question: 'what to look for', scope: 'person', against: 'character', type: 'match', must: false, judge: true, enabled: true, phrase: '{value}', from: '', tags: '', close: '', points: { match: 3, close: 0, different: -3, missing: 0 } });
         categoriesChanged();
         save();
         drawCats(true);
         catStatus.textContent = categoryStatus();
-    }));
+    });
     document.getElementById('st_imagesearch_cat_update').addEventListener('click', async () => {
         if (!s.tagProfile) {
             toastr.warning('Choose a tag profile first: it fills the cards.', 'Image Search');

@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.83.0';
+const VERSION = '2.83.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -1575,7 +1575,8 @@ function postsToItems(engineName, posts, origin, ratings, localTags, stats, excl
             img = still;
         }
         const alts = video ? [] : [full, thumb].filter(alt => alt && alt !== img && isStillImage(alt));
-        const anim = video ? '' : [original, full, img].find(url => url && isGifUrl(url)) || '';
+        const tagged = tags.some(tag => /^animated(_gif|_png|_webp)?$/.test(tag)) || /^(gif|apng)$/i.test(String(post.file_ext || post.file?.ext || ''));
+        const anim = video ? '' : [original, full, img].find(url => url && isGifUrl(url)) || (tagged ? [original, full].find(url => url && /\.(gif|png|apng|webp)$/i.test(filePath(url))) || '' : '');
         const postId = String(post.id ?? '');
         const parentId = engine.parentId(post);
         items.push({
@@ -16564,8 +16565,14 @@ function setThumbSource(img, item, fresh = false) {
     });
 }
 
-function setPreviewSource(img, item) {
+function setPreviewSource(img, item, onStill = null) {
     const site = item.siteFiles || {};
+    const moving = [item.anim, item.anim ? site.full : ''].filter(Boolean);
+    const settled = via => {
+        if (item.anim && onStill && !moving.includes(via) && !(typeof via === 'function' && via.anim)) {
+            onStill();
+        }
+    };
     const identified = Boolean(agentFor(item.img || item.thumb)['User-Agent']);
     const server = identified ? [() => serverImageUrl(item.anim || item.img)] : [proxyUrl(item.img), site.img ? proxyUrl(site.img) : ''];
     if (throughFirefox(item.img || item.thumb)) {
@@ -16573,11 +16580,13 @@ function setPreviewSource(img, item) {
         if (quick) {
             img.src = quick;
         }
-        cycleSources(img, [...new Set([() => firefoxImageUrl(item.anim || item.img), item.anim ? () => firefoxImageUrl(item.img) : '', () => firefoxImageUrl(item.thumb), item.anim, item.img].filter(Boolean))]);
+        const firstTry = () => firefoxImageUrl(item.anim || item.img);
+        firstTry.anim = Boolean(item.anim);
+        cycleSources(img, [...new Set([firstTry, item.anim ? () => firefoxImageUrl(item.img) : '', () => firefoxImageUrl(item.thumb), item.anim, item.img].filter(Boolean))], { loaded: settled });
         return;
     }
-    const sources = [...new Set([item.anim, item.img, item.anim ? site.full : '', site.img, fetcherLink(item.img), ...server, item.thumb, site.thumb, identified ? () => serverImageUrl(item.thumb) : ''].filter(Boolean))];
-    cycleSources(img, sources);
+    const sources = [...new Set([item.anim, item.anim ? site.full : '', item.img, site.img, fetcherLink(item.img), ...server, item.thumb, site.thumb, identified ? () => serverImageUrl(item.thumb) : ''].filter(Boolean))];
+    cycleSources(img, sources, { loaded: settled });
 }
 
 function bindPress(cell, onTap, onLong) {
@@ -17932,7 +17941,33 @@ async function openPicker(initialTags = null, focus = null) {
             }
             playPreviewVideo(img, src.video, videoNote);
         } else {
-            setPreviewSource(img, src);
+            setPreviewSource(img, src, () => {
+                if (main.querySelector('.stis-still-note')) {
+                    return;
+                }
+                const note = el('small', 'stis-video-note stis-still-note', 'This shows the site\'s still copy: the moving file did not load. ');
+                const again = el('a', 'stis-post-link', 'Load the moving file');
+                again.href = '#';
+                again.addEventListener('click', event => {
+                    event.preventDefault();
+                    note.firstChild.textContent = 'Loading the moving file… ';
+                    const still = img.src;
+                    img.onload = () => {
+                        img.onload = null;
+                        img.onerror = null;
+                        note.remove();
+                    };
+                    img.onerror = () => {
+                        img.onload = null;
+                        img.onerror = null;
+                        img.src = still;
+                        note.firstChild.textContent = 'It did not load again: the site refuses it here, or it is too big for the phone. Open post shows it on the site. ';
+                    };
+                    img.src = src.anim;
+                });
+                note.appendChild(again);
+                img.after(note);
+            });
         }
         const bar = el('div', 'stis-preview-bar');
         const back = el('div', 'menu_button', 'Back');

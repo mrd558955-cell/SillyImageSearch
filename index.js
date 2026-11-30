@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.84.1';
+const VERSION = '2.85.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -149,6 +149,7 @@ const DEFAULTS = {
     libraryBackups: [],
     libAnimate: true,
     libPlaying: 6,
+    animAutoMb: 15,
     pickMix: true,
     describeRules: '',
     boardNote: '',
@@ -1148,6 +1149,12 @@ function firefoxImageUrl(url) {
     if (!firefox.images.has(url)) {
         const job = firefoxImage(url).then(({ blob }) => {
             const link = URL.createObjectURL(blob);
+            if (blob.size > BIG_KEEP) {
+                return keepLink(link, blob.size, () => {
+                    firefox.images.delete(url);
+                    firefox.ready.delete(url);
+                });
+            }
             firefox.blobs.add(link);
             firefox.ready.set(url, link);
             return link;
@@ -1586,6 +1593,7 @@ function postsToItems(engineName, posts, origin, ratings, localTags, stats, excl
             anim,
             video,
             duration: video ? Number(post.media_asset?.duration || post.duration || post.file?.duration || 0) || 0 : 0,
+            bytes: Number(post.file_size || post.file?.size || post.filesize || post.media_asset?.file_size || 0) || 0,
             page: engine.postUrl(post, origin),
             tags,
             fileTags: postFileTags(post),
@@ -3396,7 +3404,7 @@ async function downloadVideo(url) {
                 const response = route === 'firefox' ? await firefoxVideo(url) : await fetch(route, route === fetcherLink(url) ? {} : { headers: { ...ctx().getRequestHeaders(), ...await agentHeaders(url) } });
                 if (!response.ok) {
                     const gist = pageGist(await response.text().catch(() => ''));
-                    again = response.status === 429 || response.status >= 500;
+                    again = (response.status === 429 || response.status >= 500) && !(route === fetcherLink(url) && /The image server answered/.test(gist));
                     throw new Error(`${host} answered ${response.status || 'nothing'}${viaFirefox ? ' in Firefox' : ''}${gist ? ` ("${gist}")` : ''}`);
                 }
                 const blob = await response.blob();
@@ -3749,6 +3757,17 @@ function releaseMedia(root) {
     root?.querySelectorAll?.('img[data-stis-made]').forEach(img => {
         URL.revokeObjectURL(img.src);
         img.removeAttribute('data-stis-made');
+    });
+    root?.querySelectorAll?.('img').forEach(img => {
+        clearTimeout(img.stisWait);
+        img.stisCycle = null;
+        const link = img.getAttribute('src');
+        if (link && bigLinks.has(link)) {
+            img.removeAttribute('src');
+            dropBig(link);
+        } else if (link && /\.gif(\?|$)/i.test(link)) {
+            img.removeAttribute('src');
+        }
     });
 }
 
@@ -16593,15 +16612,61 @@ function freshUrl(url) {
 
 const serverImages = new Map();
 
+const BIG_KEEP = 4 * 1024 * 1024;
+const KEEP_TOTAL = 80 * 1024 * 1024;
+const bigLinks = new Map();
+const serverSizes = new Map();
+
+function keepLink(link, size, forget) {
+    if (size > BIG_KEEP) {
+        bigLinks.set(link, forget);
+    }
+    return link;
+}
+
+function dropBig(link) {
+    const forget = bigLinks.get(link);
+    if (!forget) {
+        return false;
+    }
+    bigLinks.delete(link);
+    forget();
+    URL.revokeObjectURL?.(link);
+    return true;
+}
+
 function serverImageUrl(url) {
     if (!serverImages.has(url)) {
-        const promise = fetchImageBlob(proxyUrl(url), {}, 'proxy').then(({ blob }) => URL.createObjectURL(blob));
+        const promise = fetchImageBlob(proxyUrl(url), {}, 'proxy').then(({ blob }) => {
+            const link = URL.createObjectURL(blob);
+            if (blob.size > BIG_KEEP) {
+                return keepLink(link, blob.size, () => serverImages.delete(url));
+            }
+            serverSizes.set(url, blob.size);
+            let total = [...serverSizes.values()].reduce((sum, size) => sum + size, 0);
+            for (const [oldest] of serverSizes) {
+                if (total <= KEEP_TOTAL || oldest === url) {
+                    break;
+                }
+                total -= serverSizes.get(oldest);
+                serverSizes.delete(oldest);
+                const old = serverImages.get(oldest);
+                serverImages.delete(oldest);
+                old?.then(objectUrl => URL.revokeObjectURL?.(objectUrl)).catch(() => {});
+            }
+            return link;
+        });
         promise.catch(() => serverImages.delete(url));
         serverImages.set(url, promise);
         while (serverImages.size > 300) {
             const [oldest, old] = serverImages.entries().next().value;
             serverImages.delete(oldest);
-            old.then(objectUrl => URL.revokeObjectURL?.(objectUrl)).catch(() => {});
+            serverSizes.delete(oldest);
+            old.then(objectUrl => {
+                if (!bigLinks.has(objectUrl)) {
+                    URL.revokeObjectURL?.(objectUrl);
+                }
+            }).catch(() => {});
         }
     }
     return serverImages.get(url);
@@ -16609,18 +16674,31 @@ function serverImageUrl(url) {
 
 function cycleSources(img, sources, { loaded = null, failed = null } = {}) {
     let index = 0;
+    const token = {};
+    img.stisCycle = token;
     img.referrerPolicy = 'no-referrer';
     const show = () => {
         const source = sources[index];
         if (typeof source === 'function') {
             source().then(url => {
+                if (img.stisCycle !== token || (!img.isConnected && bigLinks.has(url))) {
+                    dropBig(url);
+                    return;
+                }
                 img.src = url;
-            }, next);
+            }, () => {
+                if (img.stisCycle === token) {
+                    next();
+                }
+            });
         } else {
             img.src = source;
         }
     };
     const next = () => {
+        if (img.stisCycle !== token) {
+            return;
+        }
         index++;
         if (index < sources.length) {
             show();
@@ -16656,6 +16734,13 @@ function setThumbSource(img, item, fresh = false) {
             noteThumb(item, img, false);
         },
     });
+}
+
+const ANIM_WAIT = 500;
+
+function animLimit() {
+    const value = Number(settings().animAutoMb);
+    return Number.isFinite(value) && value > 0 ? value * 1048576 : 0;
 }
 
 function setPreviewSource(img, item, onStill = null) {
@@ -17950,6 +18035,7 @@ async function openPicker(initialTags = null, focus = null) {
 
     function playPreviewVideo(player, url, note) {
         let tries = 0;
+        let triedWorker = false;
         const say = text => {
             note.textContent = text;
             note.hidden = !text;
@@ -17984,6 +18070,13 @@ async function openPicker(initialTags = null, focus = null) {
             if (!player.isConnected || !player.getAttribute('src')) {
                 return;
             }
+            const worker = fetcherLink(url);
+            if (worker && !throughFirefox(url) && !triedWorker && player.getAttribute('src') === url) {
+                triedWorker = true;
+                say('Playing it through your Cloudflare worker…');
+                player.src = worker;
+                return;
+            }
             tries++;
             console.warn('[Image Search] the video did not play', url, player.error?.code, player.error?.message, tries);
             if (tries <= 2 && !String(player.getAttribute('src')).startsWith('blob:')) {
@@ -18004,6 +18097,11 @@ async function openPicker(initialTags = null, focus = null) {
             say('');
             player.src = url;
         }
+        player.addEventListener('playing', () => {
+            if (triedWorker && player.getAttribute('src') === fetcherLink(url)) {
+                say('');
+            }
+        });
     }
 
     function previewShell(src, sourceUrl, target, kind) {
@@ -18017,7 +18115,20 @@ async function openPicker(initialTags = null, focus = null) {
         let videoNote = null;
         img.draggable = false;
         if (typeof src === 'string') {
-            img.src = src;
+            if (isGifUrl(src) && src.startsWith('/user/')) {
+                thumbFor(src).then(still => {
+                    if (img.isConnected && !img.getAttribute('src')) {
+                        img.src = still;
+                    }
+                }).catch(() => {});
+                img.stisWait = setTimeout(() => {
+                    if (img.isConnected) {
+                        img.src = src;
+                    }
+                }, ANIM_WAIT);
+            } else {
+                img.src = src;
+            }
         } else if (isVideo) {
             Object.assign(img, { muted: true, loop: true, playsInline: true, autoplay: true, controls: true });
             videoNote = el('small', 'stis-video-note');
@@ -18034,7 +18145,7 @@ async function openPicker(initialTags = null, focus = null) {
             }
             playPreviewVideo(img, src.video, videoNote);
         } else {
-            setPreviewSource(img, src, () => {
+            const onStill = () => {
                 if (main.querySelector('.stis-still-note')) {
                     return;
                 }
@@ -18060,7 +18171,31 @@ async function openPicker(initialTags = null, focus = null) {
                 });
                 note.appendChild(again);
                 img.after(note);
-            });
+            };
+            const start = () => setPreviewSource(img, src, onStill);
+            const limit = animLimit();
+            if (!src.anim) {
+                start();
+            } else if (src.bytes && limit && src.bytes > limit) {
+                setThumbSource(img, src);
+                const note = el('small', 'stis-video-note stis-still-note', `A big moving file (${Math.round(src.bytes / 1048576)} MB): it plays only when you ask. `);
+                const play = el('a', 'stis-post-link', `Play (${Math.round(src.bytes / 1048576)} MB)`);
+                play.href = '#';
+                play.addEventListener('click', event => {
+                    event.preventDefault();
+                    note.remove();
+                    start();
+                });
+                note.appendChild(play);
+                setTimeout(() => img.isConnected && img.after(note), 0);
+            } else {
+                setThumbSource(img, src);
+                img.stisWait = setTimeout(() => {
+                    if (img.isConnected) {
+                        start();
+                    }
+                }, ANIM_WAIT);
+            }
         }
         const bar = el('div', 'stis-preview-bar');
         const back = el('div', 'menu_button', 'Back');
@@ -20693,6 +20828,10 @@ function buildSettings() {
                             <div class="st-imagesearch-row"><span>GIFs playing at once</span><input type="number" min="0" max="12" id="st_imagesearch_lib_playing" class="text_pole"></div>
                             <small class="stis-help">Only GIFs on screen play; the others show a small still. Big GIFs are heavy for the phone: lower this if the library makes Firefox slow. Off, they play only in the preview.</small>
                         </div>
+                        <div class="stis-set">
+                            <div class="st-imagesearch-row"><span>While browsing, play moving files on their own up to (MB)</span><input type="number" min="0" max="500" id="st_imagesearch_anim_auto" class="text_pole"></div>
+                            <small class="stis-help">A moving file starts after you stay half a second on it; flicking past only shows stills. Bigger files (when the site says their size) wait for a Play button. 0 = no limit.</small>
+                        </div>
                         <div class="stis-set"><div class="stis-label">Library backups</div><div id="st_imagesearch_backups" class="stis-backups"></div><div id="st_imagesearch_backup_now" class="menu_button">Back up now</div><small class="stis-help">The last 3 copies of the library: descriptions, roles, locks and notes, not the picture files. A copy is made at the first save after 12 hours (not when the library suddenly lost most of its pictures). Restore puts one back; the library as it was is kept in imagesearch-library-before-restore.json.</small></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_lib_animate"> <span>Play GIFs in the library</span></label><small class="stis-help">Only the ones on screen play (6 at most); the others show a small still copy, so a big library does not run the phone out of memory. Off: still copies only, with a play badge, the lightest.</small></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_keep_files"> <span>Keep library files when a picture is deleted from a message</span></label><small class="stis-help">SillyTavern's "Delete media from message?" ticks "Also delete files from server" by default. On: it is unticked when the message has a picture from your library, so the library keeps its file (tick it to delete anyway). If a library file is gone, open the picture on its site in the picker and tap "Download again": it comes back with its description.</small></div>
@@ -21212,6 +21351,7 @@ function buildSettings() {
     bind('st_imagesearch_keep', 'keepLibrary', 'checked');
     bind('st_imagesearch_lib_animate', 'libAnimate', 'checked');
     bind('st_imagesearch_lib_playing', 'libPlaying', 'number');
+    bind('st_imagesearch_anim_auto', 'animAutoMb', 'number');
     bind('st_imagesearch_keep_files', 'keepLibraryFiles', 'checked');
     bind('st_imagesearch_lib_animate', 'libAnimate', 'checked');
     const backupBox = document.getElementById('st_imagesearch_backups');

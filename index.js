@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.86.0';
+const VERSION = '2.87.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -1044,7 +1044,7 @@ async function agentHeaders(url) {
     return agentFor(url);
 }
 
-const firefox = { version: '', sites: [], waiting: new Map(), counter: 0, blobs: new Set(), checked: null, passing: new Map(), images: new Map(), ready: new Map() };
+const firefox = { version: '', sites: [], waiting: new Map(), counter: 0, blobs: new Set(), checked: null, passing: new Map(), images: new Map(), ready: new Map(), offered: new Map() };
 
 window.addEventListener('message', event => {
     if (event.source !== window || event.data?.source !== 'stis-fetcher') {
@@ -1107,21 +1107,52 @@ async function firefoxFetch(url, binary = false) {
         firefox.sites = [...new Set([...firefox.sites, site])];
         reply = await askFirefox('fetch', { url, binary }, 240000);
     }
-    if (reply.challenge && !reply.passTried) {
-        if (!firefox.passing.has(site)) {
-            toastr.info(`Getting a pass from ${site} in Firefox: pass the check if it asks, and you come back here by yourself.`, 'Image Search');
-            firefox.passing.set(site, askFirefox('pass', { domain: site }, 200000).finally(() => setTimeout(() => firefox.passing.delete(site), 60000)));
-        }
-        const pass = await firefox.passing.get(site);
-        if (pass.passed) {
-            reply = await askFirefox('fetch', { url, binary }, 240000);
-        }
+    if (reply.challenge || reply.needsCheck) {
+        offerCheck(site);
     }
     return reply;
 }
 
+function offerCheck(site) {
+    if (firefox.offered.has(site) || firefox.passing.has(site)) {
+        return;
+    }
+    const toast = toastr.warning(`${site} asks for its Cloudflare check. Tap here when you are ready: Firefox opens the site so you can pass it, then comes back here.`, 'Image Search', {
+        timeOut: 0,
+        extendedTimeOut: 0,
+        closeButton: true,
+        tapToDismiss: false,
+        onclick: () => {
+            toastr.clear(toast);
+            firefoxCheck(site);
+        },
+        onCloseClick: () => firefox.offered.delete(site),
+    });
+    firefox.offered.set(site, toast);
+}
+
+async function firefoxCheck(site) {
+    firefox.offered.delete(site);
+    if (firefox.passing.has(site)) {
+        return firefox.passing.get(site);
+    }
+    const job = askFirefox('pass', { domain: site }, 200000).then(pass => {
+        if (pass.passed) {
+            toastr.success(`${site} is passed. Search again, or tap Another.`, 'Image Search');
+        } else {
+            toastr.warning(`${site} was not passed${pass.error ? ` (${pass.error})` : ''}.`, 'Image Search');
+        }
+        return pass;
+    }).finally(() => firefox.passing.delete(site));
+    firefox.passing.set(site, job);
+    return job;
+}
+
 async function firefoxRequest(url) {
     const reply = await firefoxFetch(url, false);
+    if (reply.needsCheck && !reply.ok) {
+        throw new BlockedError(`${hostOf(url)} asks for its Cloudflare check in Firefox: tap the message about it when you are ready, then search again.`);
+    }
     if (reply.missing || (reply.status === 0 && !reply.text)) {
         throw new BlockedError(reply.error || `Firefox could not reach ${hostOf(url)}.`);
     }
@@ -1138,7 +1169,7 @@ async function firefoxRequest(url) {
 async function firefoxImage(url) {
     const reply = await firefoxFetch(url, true);
     if (!reply.ok || !reply.bytes) {
-        throw new Error(reply.challenge ? `${hostOf(url)} still asks for its check in Firefox.` : `Firefox got ${reply.status || 'no answer'} for this picture${reply.error ? ` (${reply.error})` : ''}.`);
+        throw new Error(reply.challenge ? `${hostOf(url)} asks for its Cloudflare check in Firefox: tap the message about it when you are ready.` : `Firefox got ${reply.status || 'no answer'} for this picture${reply.error ? ` (${reply.error})` : ''}.`);
     }
     const type = String(reply.type || '').split(';')[0].trim().toLowerCase();
     const blob = new Blob([reply.bytes], { type: type || 'application/octet-stream' });
@@ -20797,7 +20828,7 @@ function buildSettings() {
                             <small class="stis-help">For a site that refuses SillyTavern's server (403) or asks for a key: make an account there, copy the API key from your account settings on the site, and put it here with your name (on Gelbooru, your user ID). It stays in your settings. It is sent the way that kind of site expects (Danbooru and e621: login and api_key; Gelbooru: user_id and api_key; Moebooru: login and password_hash; Philomena: key), and SillyTavern's server tells the site honestly that it is SillyImageSearch for your account. A key already written on a site's line in the list above is used as it is.</small>
                             <div id="st_imagesearch_accounts" class="stis-accounts"></div>
                             <small id="st_imagesearch_firefox_status" class="stis-help"></small>
-                            <small class="stis-help">"Through Firefox": for a site whose Cloudflare check stops SillyTavern's server, the SillyImageSearch Fetcher add-on asks it from Firefox itself, with your browser and the pass you got there, as if you browsed the site. It only asks when you search, one request a second, and only sites you allowed in it. When the pass runs out, Firefox opens the site for a moment so you can pass the check, then comes back. The add-on is in the extension's folder firefox-fetcher; how to install it is in the README.</small>
+                            <small class="stis-help">"Through Firefox": for a site whose Cloudflare check stops SillyTavern's server, the SillyImageSearch Fetcher add-on asks it from Firefox itself, with your browser and the pass you got there, as if you browsed the site. It only asks when you search, one request a second, and only sites you allowed in it. Firefox never opens the site by itself: when the pass runs out, a message asks you to tap it when you are ready (or use "Do the Cloudflare check" here), then Firefox opens the site so you can pass the check, and comes back. The add-on is in the extension's folder firefox-fetcher; how to install it is in the README.</small>
                             <div id="st_imagesearch_check_sites" class="menu_button">Check every site</div>
                             <small class="stis-help">Tries one small search on each site in the list (or tap Check on one site) and says what each one needs and how SillyTavern's server said who was asking. A site behind a Cloudflare check cannot be reached by SillyTavern's server; an account sometimes lets it through, otherwise only the site can.</small>
                             <div id="st_imagesearch_site_report" class="stis-site-report"></div>
@@ -21313,6 +21344,17 @@ function buildSettings() {
                 showFirefox();
             });
             viaLabel.append(via, el('span', '', ' Through Firefox (needs the Fetcher add-on)'));
+            const pass = el('div', 'menu_button', 'Do the Cloudflare check');
+            pass.title = `Open ${entry.domain} in Firefox now, to pass its check`;
+            pass.hidden = !via.checked;
+            via.addEventListener('change', () => {
+                pass.hidden = !via.checked;
+            });
+            pass.addEventListener('click', async () => {
+                pass.classList.add('disabled');
+                await firefoxCheck(entry.domain);
+                pass.classList.remove('disabled');
+            });
             const check = el('div', 'menu_button', 'Check');
             check.title = `Try one small search on ${entry.domain}`;
             const result = el('small', 'stis-site-line');
@@ -21322,7 +21364,7 @@ function buildSettings() {
                 await checkSite(siteEntries().find(item => item.domain === entry.domain) || entry, result);
                 check.classList.remove('disabled');
             });
-            row.append(login, key, kind, viaLabel, check, result);
+            row.append(login, key, kind, viaLabel, pass, check, result);
             box.appendChild(row);
         }
     };

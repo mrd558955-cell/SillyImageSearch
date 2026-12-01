@@ -3,11 +3,10 @@
 const GAP_MS = 1000;
 const PASS_WAIT_MS = 3 * 60 * 1000;
 const PASS_POLL_MS = 1500;
-const PASS_COOLDOWN_MS = 60 * 1000;
 const APPROVAL_WAIT_MS = 3 * 60 * 1000;
-const TAB_LOAD_MS = 30 * 1000;
-const TAB_IDLE_MS = 2 * 60 * 1000;
+const TAB_IDLE_MS = 60 * 1000;
 const IMAGE_PARALLEL = 4;
+const PAGE_PARALLEL = 2;
 const TEXT_WAIT_MS = 60 * 1000;
 const FILE_WAIT_MS = 3 * 60 * 1000;
 const QUIET_LOAD_MS = 10 * 1000;
@@ -17,7 +16,6 @@ const chains = new Map();
 const approvals = new Map();
 const siteTabs = new Map();
 const passes = new Map();
-const passFailed = new Map();
 const pools = new Map();
 const opening = new Map();
 const passTabs = new Set();
@@ -159,39 +157,31 @@ function waitLoaded(tabId, ms, fresh = false) {
     });
 }
 
-function siteTab(url, backTo) {
+function siteTab(url) {
     const origin = originOf(url);
     if (opening.has(origin)) {
         return opening.get(origin);
     }
-    const job = openSiteTab(origin, backTo);
+    const job = openSiteTab(origin);
     opening.set(origin, job);
     job.finally(() => opening.delete(origin)).catch(() => {});
     return job;
 }
 
-async function wakeTab(tabId, backTo) {
+async function wakeTab(tabId) {
     if (passTabs.has(tabId)) {
         return waitLoaded(tabId, PASS_WAIT_MS);
     }
-    if (await waitLoaded(tabId, QUIET_LOAD_MS)) {
-        return true;
-    }
-    await browser.tabs.update(tabId, { active: true }).catch(() => {});
-    const loaded = await waitLoaded(tabId, TAB_LOAD_MS);
-    if (backTo !== undefined) {
-        await browser.tabs.update(backTo, { active: true }).catch(() => {});
-    }
-    return loaded;
+    return waitLoaded(tabId, QUIET_LOAD_MS);
 }
 
-async function openSiteTab(origin, backTo) {
+async function openSiteTab(origin) {
     const known = siteTabs.get(origin);
     if (known) {
         try {
             await browser.tabs.get(known.tabId);
             touchTab(origin);
-            if (await wakeTab(known.tabId, backTo)) {
+            if (await wakeTab(known.tabId)) {
                 return known.tabId;
             }
             dropTab(known.tabId);
@@ -199,10 +189,12 @@ async function openSiteTab(origin, backTo) {
             tabGone(known.tabId);
         }
     }
-    const tab = await browser.tabs.create({ url: `${origin}/`, active: false });
+    const tab = await browser.tabs.create({ url: `${origin}/robots.txt`, active: false });
     siteTabs.set(origin, { tabId: tab.id, timer: null });
     touchTab(origin);
-    await wakeTab(tab.id, backTo);
+    if (!await wakeTab(tab.id)) {
+        throw new Error('the site tab did not load in the background');
+    }
     return tab.id;
 }
 
@@ -226,12 +218,12 @@ function pageChallenged(state) {
     return !state || PAGE_CHALLENGE.test(`${state.title}\n${state.head}`);
 }
 
-async function pageFetch(url, binary, backTo) {
+async function pageFetch(url, binary) {
     let tabId;
     try {
-        tabId = await siteTab(url, backTo);
+        tabId = await siteTab(url);
     } catch (error) {
-        return { ok: false, status: 0, error: `Firefox could not open ${new URL(url).hostname}: ${error?.message || error}`, challenge: true };
+        return { ok: false, status: 0, error: `Firefox could not open ${new URL(url).hostname} quietly: ${error?.message || error}`, challenge: true };
     }
     const code = `(async () => {
         try {
@@ -263,16 +255,25 @@ function getPass(site, url, tabId) {
     if (passes.has(site)) {
         return passes.get(site);
     }
-    if (Date.now() - (passFailed.get(site) || 0) < PASS_COOLDOWN_MS) {
-        return Promise.resolve({ passed: false, error: `${site} was not passed a moment ago.` });
-    }
     const job = (async () => {
-        let passTab;
+        const origin = originOf(url);
+        let passTab = siteTabs.get(origin)?.tabId;
         try {
-            passTab = await siteTab(url, tabId);
+            if (passTab !== undefined) {
+                await browser.tabs.get(passTab);
+            }
+        } catch {
+            passTab = undefined;
+        }
+        try {
+            if (passTab === undefined) {
+                passTab = (await browser.tabs.create({ url: 'about:blank', active: true })).id;
+                siteTabs.set(origin, { tabId: passTab, timer: null });
+            }
         } catch {
             return { passed: false };
         }
+        touchTab(origin);
         passTabs.add(passTab);
         const loaded = waitLoaded(passTab, PASS_WAIT_MS, true);
         await browser.tabs.update(passTab, { url, active: true }).catch(() => {});
@@ -292,22 +293,21 @@ function getPass(site, url, tabId) {
             await sleep(PASS_POLL_MS);
         }
         passTabs.delete(passTab);
+        if (passed) {
+            PAGE_FIRST.delete(origin);
+            browser.tabs.update(passTab, { url: `${origin}/robots.txt`, active: false }).catch(() => {});
+        }
         if (tabId !== undefined) {
             await browser.tabs.update(tabId, { active: true }).catch(() => {});
         }
         return { passed };
     })();
     passes.set(site, job);
-    job.then(result => {
-        passes.delete(site);
-        if (!result.passed) {
-            passFailed.set(site, Date.now());
-        }
-    });
+    job.finally(() => passes.delete(site)).catch(() => {});
     return job;
 }
 
-function pooled(site, job) {
+function pooled(site, job, most = IMAGE_PARALLEL) {
     const pool = pools.get(site) || pools.set(site, { running: 0, waiting: [] }).get(site);
     return new Promise((resolve, reject) => {
         const start = () => {
@@ -320,7 +320,7 @@ function pooled(site, job) {
                 }
             });
         };
-        if (pool.running < IMAGE_PARALLEL) {
+        if (pool.running < most) {
             start();
         } else {
             pool.waiting.push(start);
@@ -333,9 +333,9 @@ async function doFetch(url, binary, tabId) {
     if (!site) {
         return { ok: false, notAllowed: cleanDomain(new URL(url).hostname), error: 'This site is not allowed in the SillyImageSearch Fetcher.' };
     }
-    const run = binary ? job => pooled(site, job) : job => queued(site, job);
+    const origin = originOf(url);
+    const run = binary ? job => pooled(PAGE_FIRST.has(origin) ? `${site} page` : site, job, PAGE_FIRST.has(origin) ? PAGE_PARALLEL : IMAGE_PARALLEL) : job => queued(site, job);
     return run(async () => {
-        const origin = originOf(url);
         if (!PAGE_FIRST.has(origin)) {
             const reply = await backgroundFetch(url, binary);
             if (!reply.challenge) {
@@ -346,15 +346,8 @@ async function doFetch(url, binary, tabId) {
         if (passes.has(site)) {
             await passes.get(site);
         }
-        let reply = await pageFetch(url, binary, tabId);
-        if (!reply.challenge) {
-            return reply;
-        }
-        const pass = await getPass(site, url, tabId);
-        if (pass.passed) {
-            reply = await pageFetch(url, binary, tabId);
-        }
-        return { ...reply, passTried: true };
+        const reply = await pageFetch(url, binary);
+        return reply.challenge ? { ...reply, needsCheck: site } : reply;
     });
 }
 

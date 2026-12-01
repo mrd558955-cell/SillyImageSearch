@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.85.0';
+const VERSION = '2.85.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -12362,9 +12362,10 @@ function personLine(person) {
 
 function cardToText(card) {
     const lines = [...(card.count !== undefined ? [`Count: ${card.count}`] : []), ...(card.rating ? [`Rating: ${card.rating}`] : []), ...card.people.map(personLine)];
-    const scene = Object.entries(card.scene || {}).filter(([, value]) => value).map(([key, value]) => `${key}: ${value}`);
+    const labels = new Map(sceneCategories().map(category => [category.id, category.label]));
+    const scene = Object.entries(card.scene || {}).filter(([, value]) => value).map(([key, value]) => `${labels.get(key) || key}: ${value}`);
     if (scene.length || sceneCategories().length) {
-        lines.push(`Scene: ${scene.join('; ')}`);
+        lines.push('Scene:', ...scene);
     }
     lines.push(`Pose: ${card.pose.join(', ')}`, `Mood: ${card.mood.join(', ')}`, `Place: ${card.place}`, `Framing: ${card.framing}`, `Moments: ${card.moments.join('; ')}`);
     return lines.join('\n');
@@ -12383,17 +12384,32 @@ function readPairs(value) {
 
 function textToCard(text) {
     const card = { people: [], scene: {}, pose: [], mood: [], place: '', framing: '', moments: [] };
+    const fieldFor = name => {
+        const wanted = name.trim().toLowerCase();
+        return sceneCategories().find(category => category.id === wanted || category.label.toLowerCase() === wanted)?.id || slug(wanted);
+    };
+    let inScene = false;
     for (const line of String(text || '').split('\n')) {
         const match = line.match(/^\s*(person|scene|pose|mood|place|framing|moments?|count|rating)\s*\d*\s*:\s*(.*)$/i);
         if (!match) {
+            const entry = inScene && line.match(/^\s*([^:]{1,60}?)\s*:\s*(.*)$/);
+            if (entry && entry[2].trim()) {
+                card.scene[fieldFor(entry[1])] = entry[2].trim();
+            }
             continue;
         }
         const key = match[1].toLowerCase();
         const value = match[2].trim();
+        inScene = key === 'scene';
+        if (key === 'scene') {
+            const inline = readPairs(value);
+            for (const [name, found] of Object.entries(inline)) {
+                card.scene[fieldFor(name)] = found;
+            }
+            continue;
+        }
         if (key === 'person') {
             card.people.push(readPairs(value));
-        } else if (key === 'scene') {
-            card.scene = readPairs(value);
         } else if (key === 'pose' || key === 'mood') {
             card[key] = asList(value, ',');
         } else if (key.startsWith('moment')) {

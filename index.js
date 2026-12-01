@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.85.1';
+const VERSION = '2.86.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -12271,6 +12271,11 @@ function listPick(kind) {
     return Number.isFinite(value) && value >= 1 ? Math.min(8, Math.round(value)) : LIST_PICK[kind];
 }
 
+function listMin(kind) {
+    const value = Math.round(Number(settings()[`${kind}PickMin`]));
+    return Number.isFinite(value) && value >= 1 ? Math.min(value, listPick(kind)) : 1;
+}
+
 function listPoints(kind) {
     const value = Number(settings()[`${kind}Points`]);
     return Number.isFinite(value) ? value : LIST_POINTS[kind];
@@ -12292,6 +12297,10 @@ function poseRules() {
     return fillTemplate(lines.length ? lines.join('\n') : 'Poses (pick one or two, only from this list): {{poses}}\nMoods (pick one or two, only from this list): {{moods}}', {
         poses: listSetting(s.poseList || DEFAULT_POSES).join(', '),
         moods: listSetting(s.moodList || DEFAULT_MOODS).join(', '),
+        poseMin: String(listMin('pose')),
+        poseMax: String(listPick('pose')),
+        moodMin: String(listMin('mood')),
+        moodMax: String(listPick('mood')),
     });
 }
 
@@ -12303,7 +12312,7 @@ async function requestPoseUpdate(batch) {
     }
     const poses = listSetting(s.poseList || DEFAULT_POSES);
     const moods = listSetting(s.moodList || DEFAULT_MOODS);
-    const example = { n: 1, pose: ['the most relevant pose from the list', 'the next pose from the list'], mood: ['a mood from the list'] };
+    const example = { n: 1, pose: 'values from the list, as many as its line asks', mood: 'values from the list, as many as its line asks' };
     const prompt = `${fillTemplate(promptPart('poseUpdatePrompt'), { rules: poseRules(), pictures: picturesBlock(batch) })}\n\nReply with only a JSON array, one object per picture, like this:\n${JSON.stringify([example])}`;
     const result = await modelRequest(service, s.tagProfile, service.constructPrompt([{ role: 'user', content: prompt }], s.tagProfile), 100 + batch.length * 60, { stream: false, extractData: true, includePreset: false, includeInstruct: true }, samplers(0.2));
     const cleaned = replyText(result).replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/```(?:json)?/gi, '');
@@ -12444,17 +12453,22 @@ function categoryHint(category) {
 
 function categoryExample(category) {
     if (category.pick) {
-        return category.pick > 1 ? [`the most relevant ${category.label} from the list`, `the next ${category.label} from the list`] : [`a ${category.label} from the list`];
+        return 'values from the list, as many as its line asks';
     }
     const tags = category.tags.map(tag => tag.name);
     return category.type === 'scale' ? tags[Math.floor(tags.length / 2)] || '' : tags[0] || '';
 }
 
+function pickRange(min, max) {
+    return min > 1 && min < max ? `pick ${min} to ${max}` : min >= max && max > 1 ? `pick ${max}` : `pick up to ${max}`;
+}
+
 function pickHint(category) {
+    const values = category.tags.map(tag => tagWithMeaning(tag)).join(', ');
     if (category.line) {
-        return fillTemplate(category.line, { values: category.tags.map(tag => tagWithMeaning(tag)).join(', ') });
+        return fillTemplate(category.line, { values, min: String(category.pickMin || 1), max: String(category.pick) });
     }
-    return `${category.question}; pick up to ${category.pick}${category.pick > 1 ? ', most relevant first' : ''}, only from: ${category.tags.map(tag => tagWithMeaning(tag)).join(', ')}`;
+    return `${category.question}; ${pickRange(category.pickMin || 1, category.pick)}${category.pick > 1 ? ', most relevant first' : ''}, only from: ${values}`;
 }
 
 function cardFieldRules(list) {
@@ -12598,10 +12612,14 @@ async function requestCards(batch) {
     const people = personCategories();
     const scene = sceneCategories();
     const sidePeople = people.filter(category => category.side);
-    const example = { n: 1, count: 2, rating: 'general', people: [{ role: 'main', view: 'full', seen: '', ...Object.fromEntries(people.map(category => [category.id, categoryExample(category)])) }, { role: 'side', view: 'partly', seen: 'only an arm', ...Object.fromEntries(sidePeople.map(category => [category.id, categoryExample(category)])) }], ...(scene.length ? { scene: Object.fromEntries(scene.map(category => [category.id, categoryExample(category)])) } : {}), pose: ['the most relevant pose from the list', 'the next pose from the list'], mood: ['a mood from the list'], place: 'forest at night', framing: 'full body', moments: ['after being shoved', 'losing a fight', 'an ambush'] };
+    const example = { n: 1, count: 2, rating: 'general', people: [{ role: 'main', view: 'full', seen: '', ...Object.fromEntries(people.map(category => [category.id, categoryExample(category)])) }, { role: 'side', view: 'partly', seen: 'only an arm', ...Object.fromEntries(sidePeople.map(category => [category.id, categoryExample(category)])) }], ...(scene.length ? { scene: Object.fromEntries(scene.map(category => [category.id, categoryExample(category)])) } : {}), pose: 'values from the list, as many as its line asks', mood: 'values from the list, as many as its line asks', place: 'forest at night', framing: 'full body', moments: ['after being shoved', 'losing a fight', 'an ambush'] };
     const prompt = `${fillTemplate(promptPart('cardPrompt'), {
         poses: poses.join(', '),
         moods: moods.join(', '),
+        poseMin: String(listMin('pose')),
+        poseMax: String(listPick('pose')),
+        moodMin: String(listMin('mood')),
+        moodMax: String(listPick('mood')),
         fields: cardFieldRules(people),
         sidefields: sidePeople.length ? cardFieldRules(sidePeople) : '  (none)',
         scene: scene.length ? cardFieldRules(scene) : '',
@@ -13159,6 +13177,7 @@ function cleanCategory(raw) {
         closeText: String(raw?.close || ''),
         list: Boolean(raw?.list),
         pick: raw?.scope === 'picture' ? Math.max(0, Math.min(8, Math.round(Number(raw?.pick) || 0))) : 0,
+        pickMin: raw?.scope === 'picture' ? Math.max(1, Math.min(8, Math.round(Number(raw?.pickMin) || 1))) : 1,
         line: raw?.scope === 'picture' ? String(raw?.line || '').trim().slice(0, 600) : '',
         points: { match: number(points.match, 3), close: number(points.close, 0), different: number(points.different, -3), missing: number(points.missing, -1) },
     };
@@ -13213,7 +13232,7 @@ function categories() {
                 const [low, high] = word.slice(1).split('-').map(Number);
                 return { tag: tag.name, low, high };
             }));
-            category.hash = String(hashText(JSON.stringify([category.id, category.question, category.scope, category.type, category.tags, ...(category.side !== SIDE_DEFAULT.includes(category.id) ? [category.side] : []), ...(category.tags.some(tag => tagMeaning(tag)) ? ['meanings shown'] : []), ...(category.pick ? ['pick', category.pick] : []), ...(category.line ? ['line', category.line] : [])])));
+            category.hash = String(hashText(JSON.stringify([category.id, category.question, category.scope, category.type, category.tags, ...(category.side !== SIDE_DEFAULT.includes(category.id) ? [category.side] : []), ...(category.tags.some(tag => tagMeaning(tag)) ? ['meanings shown'] : []), ...(category.pick ? ['pick', category.pick] : []), ...(category.pickMin > 1 ? ['min', category.pickMin] : []), ...(category.line ? ['line', category.line] : [])])));
             list.push(category);
         }
         const enabled = list.filter(category => category.enabled);
@@ -13686,7 +13705,7 @@ function listEditor(kind, onChange) {
     const summary = el('summary', 'stis-cat-head');
     const title = el('span', 'stis-cat-title');
     const paint = () => {
-        title.textContent = ` ${kind} · pick up to ${listPick(kind)} · the picture · built in, cannot be deleted`;
+        title.textContent = ` ${kind} · ${pickRange(listMin(kind), listPick(kind))} · the picture · built in, cannot be deleted`;
     };
     summary.appendChild(title);
     box.appendChild(summary);
@@ -13716,7 +13735,8 @@ function listEditor(kind, onChange) {
     });
     box.appendChild(words);
     box.appendChild(el('small', 'stis-cat-hint', `Plain words. Changing the list marks the cards filed before: "Update cards" then asks only for their ${kind === 'pose' ? 'poses and moods' : 'moods and poses'}.`));
-    number(`${kind}Pick`, 'Pick up to', listPick(kind), 'How many the card keeps, in the order the AI gives them. Say the same in your filing prompt.');
+    number(`${kind}PickMin`, 'Pick at least', listMin(kind), `Write it in your ${kind === 'pose' ? 'Poses' : 'Moods'} line of the filing prompt, or put {{${kind}Min}} there: it is replaced by this number.`);
+    number(`${kind}Pick`, 'Pick up to', listPick(kind), `How many the card keeps, in the order the AI gives them. {{${kind}Max}} in your filing prompt is replaced by this number.`);
     number(`${kind}Points`, 'Points when the scene read matches', listPoints(kind), 'Added when the scene read picks one of the picture\'s values (before "Scene read strength").');
     box.appendChild(el('small', 'stis-cat-hint', `Its line in the filing prompt is the one with {{${kind === 'pose' ? 'poses' : 'moods'}}} under Filing prompts → Making cards: reword it there.`));
     const reset = el('div', 'menu_button', `Reset the ${kind} list`);
@@ -13746,7 +13766,7 @@ function customListEditor(raw, onChange, onDelete) {
     enabled.addEventListener('click', event => event.stopPropagation());
     const title = el('span', 'stis-cat-title');
     const paint = () => {
-        title.textContent = ` ${raw.label || raw.id} · pick up to ${raw.pick || 1} · the picture`;
+        title.textContent = ` ${raw.label || raw.id} · ${pickRange(Math.min(raw.pickMin || 1, raw.pick || 1), raw.pick || 1)} · the picture`;
     };
     summary.append(enabled, title);
     box.appendChild(summary);
@@ -13796,6 +13816,16 @@ function customListEditor(raw, onChange, onDelete) {
         raw.pick = Math.max(1, Math.min(8, Math.round(Number(pick.value) || 1)));
         changed();
     });
+    const least = el('input', 'text_pole');
+    least.type = 'number';
+    least.min = '1';
+    least.max = '8';
+    least.value = raw.pickMin || 1;
+    least.addEventListener('input', () => {
+        raw.pickMin = Math.max(1, Math.min(8, Math.round(Number(least.value) || 1)));
+        changed();
+    });
+    field('Pick at least', least, 'Asked for in its line of the filing prompt ("pick 3 to 4"). Nothing is forced: a picture that only fits fewer keeps fewer.');
     field('Pick up to', pick, 'How many the card keeps, most relevant first.');
     const points = el('input', 'text_pole');
     points.type = 'number';
@@ -13814,7 +13844,7 @@ function customListEditor(raw, onChange, onDelete) {
         changed();
     });
     box.appendChild(line);
-    box.appendChild(el('small', 'stis-cat-hint', 'Your own wording, like the Poses and Moods lines of the filing prompt. {{values}} is replaced by the values. Empty: "<name>; pick up to N, most relevant first, only from: …".'));
+    box.appendChild(el('small', 'stis-cat-hint', 'Your own wording, like the Poses and Moods lines of the filing prompt. {{values}} is replaced by the values, {{min}} and {{max}} by the numbers above. Empty: "<name>; pick 3 to 4, most relevant first, only from: …".'));
     const remove = el('div', 'menu_button stis-cat-delete', 'Delete list');
     confirmClicks(remove, 'Delete list', 'Tap again to delete', () => onDelete());
     box.appendChild(remove);
@@ -21113,7 +21143,7 @@ function buildSettings() {
                             <summary class="stis-label">Filing prompts</summary>
                             <div class="stis-label">Making cards</div>
                             <textarea id="st_imagesearch_card_prompt" class="text_pole" rows="10"></textarea>
-                            <small class="stis-help">Filled in: {{poses}}, {{moods}}, {{fields}} (the person categories), {{sidefields}} (those ticked for side people), {{scene}} (the picture categories), {{pictures}} (the batch). {{#scene}}…{{/scene}}: only when there are picture categories. The JSON shape of the answer is added after your text.</small>
+                            <small class="stis-help">Filled in: {{poses}}, {{moods}}, {{poseMin}}, {{poseMax}}, {{moodMin}}, {{moodMax}} (the pose and mood numbers from the categories), {{fields}} (the person categories), {{sidefields}} (those ticked for side people), {{scene}} (the picture categories), {{pictures}} (the batch). {{#scene}}…{{/scene}}: only when there are picture categories. The JSON shape of the answer is added after your text.</small>
                             <div id="st_imagesearch_card_prompt_reset" class="menu_button">Reset this prompt</div>
                             <div class="stis-label">Updating cards (after a category changes)</div>
                             <textarea id="st_imagesearch_card_update_prompt" class="text_pole" rows="6"></textarea>

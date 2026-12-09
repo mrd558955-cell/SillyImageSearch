@@ -2784,3 +2784,8 @@ textarea.stis-sent-prompt-text {
     gap: 6px;
     padding: 4px 0 6px;
 }
+
+.stis-lib-more-cells {
+    grid-column: 1 / -1;
+    height: 1px;
+}

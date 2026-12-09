@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.88.0';
+const VERSION = '2.89.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -15168,6 +15168,120 @@ function shortlistSize() {
     return Math.min(60, Math.max(5, Number(settings().pickShortlist) || 30));
 }
 
+function filterGroups() {
+    return [['check', 'Check'], ['file', 'Type'], ['pose', 'Pose'], ['mood', 'Mood'], ...categories().map(category => [category.id, category.label]), ['card', 'Filing card']];
+}
+
+function filterValue(key) {
+    return key === 'card:none' ? 'no filing card' : key.slice(key.indexOf(':') + 1);
+}
+
+function filterLabel(key) {
+    const group = filterGroups().find(([id]) => key.startsWith(`${id}:`));
+    return key === 'card:none' ? 'no filing card' : `${group ? group[1] : key.slice(0, key.indexOf(':'))}: ${filterValue(key)}`;
+}
+
+function makeFilterPicker(onChange) {
+    const state = new Map();
+    const openGroups = new Set();
+    let open = false;
+    let counts = new Map();
+    const bar = el('div', 'stis-lib-filter-row stis-lib-active');
+    const panel = el('div', 'stis-lib-pick');
+    panel.hidden = true;
+    const search = el('input', 'text_pole stis-lib-pick-search');
+    search.type = 'search';
+    search.placeholder = 'Search the filters…';
+    const list = el('div', 'stis-lib-pick-list');
+    const done = el('div', 'menu_button', 'Done');
+    panel.append(search, list, done);
+    const cycle = key => {
+        const mode = state.get(key);
+        if (!mode) {
+            state.set(key, 'need');
+        } else if (mode === 'need') {
+            state.set(key, 'not');
+        } else {
+            state.delete(key);
+        }
+        onChange();
+    };
+    const chip = (key, text) => {
+        const mode = state.get(key);
+        const node = el('span', `stis-fchip${mode ? ` stis-fchip-${mode}` : ''}`, `${mode === 'not' ? '− ' : mode === 'need' ? '+ ' : ''}${text}`);
+        node.title = 'Tap: required, tap again: left out, a third time: off';
+        node.addEventListener('click', () => cycle(key));
+        return node;
+    };
+    const drawList = () => {
+        list.innerHTML = '';
+        const text = search.value.trim().toLowerCase();
+        for (const [group, label] of filterGroups()) {
+            const keys = [...counts.keys()].filter(key => key.startsWith(`${group}:`)).sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
+            const shown = text ? keys.filter(key => `${label} ${filterValue(key)}`.toLowerCase().includes(text)) : keys;
+            if (!shown.length) {
+                continue;
+            }
+            const box = el('details', 'stis-lib-pick-group');
+            box.open = Boolean(text) || openGroups.has(group);
+            box.addEventListener('toggle', () => {
+                if (!text) {
+                    if (box.open) {
+                        openGroups.add(group);
+                    } else {
+                        openGroups.delete(group);
+                    }
+                }
+            });
+            const picked = shown.filter(key => state.has(key)).length;
+            box.appendChild(el('summary', '', `${label} (${shown.length})${picked ? ` · ${picked} on` : ''}`));
+            const items = el('div', 'stis-lib-pick-items');
+            shown.forEach(key => items.appendChild(chip(key, `${filterValue(key)} ${counts.get(key)}`)));
+            box.appendChild(items);
+            list.appendChild(box);
+        }
+        if (!list.childElementCount) {
+            list.appendChild(el('small', 'stis-help', text ? 'No filter matches.' : 'No filters yet: pictures get them from their filing cards.'));
+        }
+    };
+    search.addEventListener('input', drawList);
+    done.addEventListener('click', () => {
+        open = false;
+        picker.render(counts);
+    });
+    const picker = {
+        bar,
+        panel,
+        state,
+        render(next) {
+            counts = next;
+            [...state.keys()].filter(key => !counts.has(key)).forEach(key => state.delete(key));
+            bar.innerHTML = '';
+            for (const key of state.keys()) {
+                bar.appendChild(chip(key, filterLabel(key)));
+            }
+            const add = el('span', 'stis-fchip stis-fchip-add', open ? '× Close' : '+ Filter');
+            add.addEventListener('click', () => {
+                open = !open;
+                picker.render(counts);
+                if (open) {
+                    search.focus();
+                }
+            });
+            bar.appendChild(add);
+            bar.hidden = !counts.size && !state.size;
+            panel.hidden = !open || bar.hidden;
+            if (!panel.hidden) {
+                drawList();
+            }
+        },
+        matches(facets) {
+            return [...state].every(([key, mode]) => (mode === 'not' ? !facets.includes(key) : facets.includes(key)));
+        },
+    };
+    return picker;
+}
+
 function cardBox(entry, onChange) {
     const box = el('div', 'stis-card');
     let editing = false;
@@ -15952,7 +16066,8 @@ function showPictureCard(session) {
             draw();
         }
     });
-    const filter = { words: '', kind: 'all', moving: false, aiOnly: false, facets: new Set() };
+    const filter = { words: '', kind: 'all', moving: false, aiOnly: false };
+    const facetPicker = makeFilterPicker(() => drawGrid());
     const facetsOf = choice => (choice.variant?.card ? [...cardFacets(choice.variant), ...(itemAnimated(choice.entry, choice.variant) ? ['file:animated'] : [])] : entryFacets(choice.entry));
     const movesOf = choice => (choice.variant ? itemAnimated(choice.entry, choice.variant) : entryAnimated(choice.entry));
     const kindOfChoice = choice => (isMulti(choice.entry) ? choice.entry.kind : 'single');
@@ -15965,9 +16080,10 @@ function showPictureCard(session) {
     find.type = 'search';
     find.placeholder = 'search these pictures';
     const chips = el('div', 'stis-sendcard-chips');
-    const facetBox = el('details', 'stis-lib-more stis-sendcard-facets');
+    const facetBox = el('div', 'stis-lib-filters stis-sendcard-facets');
+    facetBox.appendChild(facetPicker.bar);
     const shown = el('small', 'stis-sendcard-count');
-    browseBox.append(find, chips, facetBox, shown, grid);
+    browseBox.append(find, chips, facetBox, facetPicker.panel, shown, grid);
     const chip = (label, on, title, click) => {
         const item = el('span', 'stis-fchip', label);
         item.classList.toggle('stis-fchip-on', on);
@@ -16001,36 +16117,17 @@ function showPictureCard(session) {
             filter.kind = 'all';
             filter.moving = false;
             filter.aiOnly = false;
-            filter.facets.clear();
+            facetPicker.state.clear();
             drawGrid();
         });
-        clear.hidden = !filter.words && filter.kind === 'all' && !filter.moving && !filter.aiOnly && !filter.facets.size;
+        clear.hidden = !filter.words && filter.kind === 'all' && !filter.moving && !filter.aiOnly && !facetPicker.state.size;
         chips.appendChild(clear);
     };
     const drawFacets = () => {
-        const wasOpen = facetBox.open;
-        facetBox.innerHTML = '';
         const counts = new Map();
         options.forEach(choice => facetsOf(choice).forEach(key => counts.set(key, (counts.get(key) || 0) + 1)));
-        facetBox.appendChild(el('summary', '', filter.facets.size ? `Filters (${filter.facets.size} on)` : 'Filters: who, pose, mood'));
-        const groups = [['pose', 'Pose'], ['mood', 'Mood'], ...categories().map(category => [category.id, category.label])];
-        for (const [group, label] of groups) {
-            const keys = [...counts.keys()].filter(key => key.startsWith(`${group}:`)).sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
-            if (!keys.length) {
-                continue;
-            }
-            const row = el('div', 'stis-lib-filter-row');
-            row.appendChild(el('small', 'stis-lib-filter-label', label));
-            for (const key of keys) {
-                row.appendChild(chip(`${key.slice(group.length + 1)} ${counts.get(key)}`, filter.facets.has(key), '', () => {
-                    filter.facets[filter.facets.has(key) ? 'delete' : 'add'](key);
-                    drawGrid();
-                }));
-            }
-            facetBox.appendChild(row);
-        }
-        facetBox.hidden = facetBox.childElementCount < 2;
-        facetBox.open = wasOpen;
+        facetPicker.render(counts);
+        facetBox.hidden = facetPicker.bar.hidden;
     };
     const drawGrid = () => {
         drawChips();
@@ -16043,7 +16140,7 @@ function showPictureCard(session) {
         const list = options.filter(choice => (filter.kind === 'all' || kindOfChoice(choice) === filter.kind)
             && (!filter.moving || movesOf(choice))
             && (!filter.aiOnly || aiOrder.has(choice))
-            && (!filter.facets.size || [...filter.facets].every(key => facetsOf(choice).includes(key)))
+            && (!facetPicker.state.size || facetPicker.matches(facetsOf(choice)))
             && (!words.length || words.every(word => hayOf(choice).includes(word))));
         shown.textContent = list.length === options.length ? `${options.length} pictures, in the order of this send` : `${list.length} of ${options.length} pictures`;
         if (!list.length) {
@@ -17167,18 +17264,12 @@ async function openPicker(initialTags = null, focus = null) {
     let previewState = null;
     let libraryOrder = [];
     let libMedia = null;
-    const libFilter = new Map();
-    let libPickOpen = false;
-    let libCounts = new Map();
-    const libPickGroups = new Set();
-    const libPick = el('div', 'stis-lib-pick');
-    libPick.hidden = true;
-    const libPickSearch = el('input', 'text_pole stis-lib-pick-search');
-    libPickSearch.type = 'search';
-    libPickSearch.placeholder = 'Search the filters…';
-    const libPickList = el('div', 'stis-lib-pick-list');
-    const libPickDone = el('div', 'menu_button', 'Done');
-    libPick.append(libPickSearch, libPickList, libPickDone);
+    let libPager = null;
+    let libShown = 0;
+    const LIB_PAGE = 60;
+    const libPicker = makeFilterPicker(() => renderLibrary());
+    const libFilter = libPicker.state;
+
     let dupes = null;
     let dupeScan = 0;
     let reps = [];
@@ -20040,105 +20131,16 @@ async function openPicker(initialTags = null, focus = null) {
         });
     }
 
-    function filterGroups() {
-        return [['check', 'Check'], ['file', 'Type'], ['pose', 'Pose'], ['mood', 'Mood'], ...categories().map(category => [category.id, category.label]), ['card', 'Filing card']];
-    }
-
-    function filterValue(key) {
-        return key === 'card:none' ? 'no filing card' : key.slice(key.indexOf(':') + 1);
-    }
-
-    function filterLabel(key) {
-        const group = filterGroups().find(([id]) => key.startsWith(`${id}:`));
-        return key === 'card:none' ? 'no filing card' : `${group ? group[1] : key.slice(0, key.indexOf(':'))}: ${filterValue(key)}`;
-    }
-
-    function cycleFilter(key) {
-        const mode = libFilter.get(key);
-        if (!mode) {
-            libFilter.set(key, 'need');
-        } else if (mode === 'need') {
-            libFilter.set(key, 'not');
-        } else {
-            libFilter.delete(key);
-        }
-        renderLibrary();
-    }
-
-    function filterChip(key, text) {
-        const mode = libFilter.get(key);
-        const chip = el('span', `stis-fchip${mode ? ` stis-fchip-${mode}` : ''}`, `${mode === 'not' ? '− ' : mode === 'need' ? '+ ' : ''}${text}`);
-        chip.title = 'Tap: required, tap again: left out, a third time: off';
-        chip.addEventListener('click', () => cycleFilter(key));
-        return chip;
-    }
-
-    function renderPickList() {
-        libPickList.innerHTML = '';
-        const text = libPickSearch.value.trim().toLowerCase();
-        for (const [group, label] of filterGroups()) {
-            const keys = [...libCounts.keys()].filter(key => key.startsWith(`${group}:`)).sort((a, b) => libCounts.get(b) - libCounts.get(a) || a.localeCompare(b));
-            const shown = text ? keys.filter(key => `${label} ${filterValue(key)}`.toLowerCase().includes(text)) : keys;
-            if (!shown.length) {
-                continue;
-            }
-            const box = el('details', 'stis-lib-pick-group');
-            box.open = Boolean(text) || libPickGroups.has(group);
-            box.addEventListener('toggle', () => {
-                if (!text) {
-                    if (box.open) {
-                        libPickGroups.add(group);
-                    } else {
-                        libPickGroups.delete(group);
-                    }
-                }
-            });
-            const picked = shown.filter(key => libFilter.has(key)).length;
-            box.appendChild(el('summary', '', `${label} (${shown.length})${picked ? ` · ${picked} on` : ''}`));
-            const items = el('div', 'stis-lib-pick-items');
-            shown.forEach(key => items.appendChild(filterChip(key, `${filterValue(key)} ${libCounts.get(key)}`)));
-            box.appendChild(items);
-            libPickList.appendChild(box);
-        }
-        if (!libPickList.childElementCount) {
-            libPickList.appendChild(el('small', 'stis-help', text ? 'No filter matches.' : 'No filters yet: pictures get them from their filing cards.'));
-        }
-    }
-
-    libPickSearch.addEventListener('input', renderPickList);
-    libPickDone.addEventListener('click', () => {
-        libPickOpen = false;
-        renderLibFilters();
-    });
-
     function renderLibFilters() {
-        ui.libFilters.innerHTML = '';
-        if (!libPick.parentElement) {
-            ui.libFilters.after(libPick);
+        if (!libPicker.bar.parentElement) {
+            ui.libFilters.innerHTML = '';
+            ui.libFilters.appendChild(libPicker.bar);
+            ui.libFilters.after(libPicker.panel);
         }
         const counts = new Map();
         library.entries.forEach(entry => entryFacets(entry).forEach(key => counts.set(key, (counts.get(key) || 0) + 1)));
-        [...libFilter.keys()].filter(key => !counts.has(key)).forEach(key => libFilter.delete(key));
-        libCounts = counts;
-        const row = el('div', 'stis-lib-filter-row stis-lib-active');
-        for (const key of libFilter.keys()) {
-            row.appendChild(filterChip(key, filterLabel(key)));
-        }
-        const add = el('span', 'stis-fchip stis-fchip-add', libPickOpen ? '× Close' : '+ Filter');
-        add.addEventListener('click', () => {
-            libPickOpen = !libPickOpen;
-            renderLibFilters();
-            if (libPickOpen) {
-                libPickSearch.focus();
-            }
-        });
-        row.appendChild(add);
-        ui.libFilters.appendChild(row);
-        ui.libFilters.hidden = !counts.size && !libFilter.size;
-        libPick.hidden = !libPickOpen || ui.libFilters.hidden;
-        if (!libPick.hidden) {
-            renderPickList();
-        }
+        libPicker.render(counts);
+        ui.libFilters.hidden = libPicker.bar.hidden;
     }
 
     const LIB_ORDERS = [['fit', 'Best fit', 'Pictures that fit the chat and the tags first'], ['new', 'Newest', 'Last saved first'], ['used', 'Last used', 'Last sent first']];
@@ -20305,7 +20307,7 @@ async function openPicker(initialTags = null, focus = null) {
         if (libFilter.size) {
             ranked = ranked.filter(({ entry }) => {
                 const facets = entryFacets(entry);
-                return [...libFilter].every(([key, mode]) => (mode === 'not' ? !facets.includes(key) : facets.includes(key)));
+                return libPicker.matches(facets);
             });
         }
         if (s.libKind && s.libKind !== 'all') {
@@ -20320,78 +20322,110 @@ async function openPicker(initialTags = null, focus = null) {
         }
         libMedia?.close();
         libMedia = gridMedia(ui.libGrid, s.libAnimate !== false);
-        for (const entry of libraryOrder) {
-            const cell = el('div', 'stis-cell');
-            const img = el('img');
-            img.alt = '';
-            img.draggable = false;
-            img.dataset.full = entry.url;
-            img.onerror = () => cell.classList.add('stis-broken');
-            cell.title = shortDescription(entry);
-            cell.dataset.entry = entry.id;
-            cell.appendChild(img);
-            const moves = entry.animated || itemAnimated(entry, entry);
-            libMedia.add(img, moves);
-            if (!libMedia.animates && (moves || entry.variants.some(item => itemAnimated(entry, item)))) {
-                const moving = el('span', 'stis-anim-badge');
-                moving.appendChild(el('i', 'fa-solid fa-play'));
-                moving.title = 'Animated (GIF): it plays in the preview';
-                cell.appendChild(moving);
+        libPager?.disconnect();
+        const order = libraryOrder;
+        let drawn = 0;
+        const more = el('div', 'stis-lib-more-cells');
+        const drawSome = count => {
+            const stop = Math.min(order.length, drawn + count);
+            const cells = document.createDocumentFragment();
+            for (; drawn < stop; drawn++) {
+                cells.appendChild(libCell(order[drawn]));
             }
-            if (groupProgress.has(entry.id)) {
-                cellProgress(cell, groupProgress.get(entry.id));
+            more.before(cells);
+            libShown = Math.max(libShown, drawn);
+            if (drawn >= order.length) {
+                more.remove();
+                libPager?.disconnect();
             }
-            if (isMulti(entry)) {
-                const badge = el('span', 'stis-set-badge');
-                badge.appendChild(el('i', entry.kind === 'sequence' ? 'fa-solid fa-film' : 'fa-solid fa-clone'));
-                badge.appendChild(document.createTextNode(` ${entry.variants.length}`));
-                badge.title = entry.kind === 'sequence' ? 'Sequence' : 'Set of versions';
-                cell.appendChild(badge);
+        };
+        ui.libGrid.appendChild(more);
+        drawSome(Math.max(LIB_PAGE, scroll ? libShown : 0));
+        if (drawn < order.length) {
+            if (typeof IntersectionObserver === 'function') {
+                libPager = new IntersectionObserver(seen => {
+                    if (seen.some(item => item.isIntersecting) && libraryOrder === order) {
+                        drawSome(LIB_PAGE);
+                    }
+                }, { root: ui.libGrid, rootMargin: '900px 0px' });
+                libPager.observe(more);
+            } else {
+                drawSome(order.length);
             }
-            if (entry.lock || (isMulti(entry) && entry.variants.some(item => item.lock))) {
-                const locked = el('span', 'stis-lock-badge');
-                locked.appendChild(el('i', 'fa-solid fa-lock'));
-                locked.title = entry.lock ? 'Description locked' : 'Some items have a locked description';
-                cell.appendChild(locked);
-            }
-            if (!entry.attention && isMulti(entry) && (entry.variants.some(item => item.deduced?.length) || Object.values(entry.removedTags || {}).some(removed => removed.by === 'ai' && !removed.confirmed))) {
-                const flag = el('span', 'stis-attention-badge stis-deduced-badge');
-                flag.appendChild(el('i', 'fa-solid fa-wand-magic-sparkles'));
-                flag.title = 'Some tags were deduced from your notes; check them in the preview';
-                cell.appendChild(flag);
-            }
-            const cuts = itemCut(entry);
-            if (cuts.length) {
-                const snip = el('span', 'stis-cut-badge');
-                snip.appendChild(el('i', 'fa-solid fa-scissors'));
-                snip.title = `Description cut off${isMulti(entry) ? ` (item ${cuts.map(([index]) => index + 1).join(', ')})` : ''}: ${cuts[0][1]}`;
-                cell.appendChild(snip);
-            }
-            if (entry.attention) {
-                const flag = el('span', 'stis-attention-badge');
-                flag.appendChild(el('i', 'fa-solid fa-triangle-exclamation'));
-                flag.title = `Needs a look: ${entry.attention.tags.join(', ').replace(/_/g, ' ') || 'tags not found in any item'}`;
-                cell.appendChild(flag);
-            }
-            const choice = entryPick(entry);
-            cell.appendChild(orderBadge(choice));
-            bindPress(cell, () => {
-                if (selecting) {
-                    toggleSelect(choice);
-                } else {
-                    showEntry(entry);
-                }
-            }, () => {
-                if (selecting) {
-                    toggleSelect(choice);
-                    return;
-                }
-                cell.classList.add('stis-picking');
-                pickEntry(entry, null);
-            });
-            ui.libGrid.appendChild(cell);
         }
         ui.libGrid.scrollTop = scroll;
+    }
+
+    function libCell(entry) {
+        const cell = el('div', 'stis-cell');
+        const img = el('img');
+        img.alt = '';
+        img.draggable = false;
+        img.dataset.full = entry.url;
+        img.onerror = () => cell.classList.add('stis-broken');
+        cell.title = shortDescription(entry);
+        cell.dataset.entry = entry.id;
+        cell.appendChild(img);
+        const moves = entry.animated || itemAnimated(entry, entry);
+        libMedia.add(img, moves);
+        if (!libMedia.animates && (moves || entry.variants.some(item => itemAnimated(entry, item)))) {
+            const moving = el('span', 'stis-anim-badge');
+            moving.appendChild(el('i', 'fa-solid fa-play'));
+            moving.title = 'Animated (GIF): it plays in the preview';
+            cell.appendChild(moving);
+        }
+        if (groupProgress.has(entry.id)) {
+            cellProgress(cell, groupProgress.get(entry.id));
+        }
+        if (isMulti(entry)) {
+            const badge = el('span', 'stis-set-badge');
+            badge.appendChild(el('i', entry.kind === 'sequence' ? 'fa-solid fa-film' : 'fa-solid fa-clone'));
+            badge.appendChild(document.createTextNode(` ${entry.variants.length}`));
+            badge.title = entry.kind === 'sequence' ? 'Sequence' : 'Set of versions';
+            cell.appendChild(badge);
+        }
+        if (entry.lock || (isMulti(entry) && entry.variants.some(item => item.lock))) {
+            const locked = el('span', 'stis-lock-badge');
+            locked.appendChild(el('i', 'fa-solid fa-lock'));
+            locked.title = entry.lock ? 'Description locked' : 'Some items have a locked description';
+            cell.appendChild(locked);
+        }
+        if (!entry.attention && isMulti(entry) && (entry.variants.some(item => item.deduced?.length) || Object.values(entry.removedTags || {}).some(removed => removed.by === 'ai' && !removed.confirmed))) {
+            const flag = el('span', 'stis-attention-badge stis-deduced-badge');
+            flag.appendChild(el('i', 'fa-solid fa-wand-magic-sparkles'));
+            flag.title = 'Some tags were deduced from your notes; check them in the preview';
+            cell.appendChild(flag);
+        }
+        const cuts = itemCut(entry);
+        if (cuts.length) {
+            const snip = el('span', 'stis-cut-badge');
+            snip.appendChild(el('i', 'fa-solid fa-scissors'));
+            snip.title = `Description cut off${isMulti(entry) ? ` (item ${cuts.map(([index]) => index + 1).join(', ')})` : ''}: ${cuts[0][1]}`;
+            cell.appendChild(snip);
+        }
+        if (entry.attention) {
+            const flag = el('span', 'stis-attention-badge');
+            flag.appendChild(el('i', 'fa-solid fa-triangle-exclamation'));
+            flag.title = `Needs a look: ${entry.attention.tags.join(', ').replace(/_/g, ' ') || 'tags not found in any item'}`;
+            cell.appendChild(flag);
+        }
+        const choice = entryPick(entry);
+        cell.appendChild(orderBadge(choice));
+        bindPress(cell, () => {
+            if (selecting) {
+                toggleSelect(choice);
+            } else {
+                showEntry(entry);
+            }
+        }, () => {
+            if (selecting) {
+                toggleSelect(choice);
+                return;
+            }
+            cell.classList.add('stis-picking');
+            pickEntry(entry, null);
+        });
+        return cell;
     }
 
     function setView(next) {

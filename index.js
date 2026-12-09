@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.89.0';
+const VERSION = '2.89.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -16147,31 +16147,56 @@ function showPictureCard(session) {
             grid.appendChild(el('div', 'stis-status', 'Nothing matches. Clear all shows every picture.'));
             return;
         }
-        for (const choice of list) {
-            const position = options.indexOf(choice);
-            const cell = el('div', 'stis-sendcard-cell');
-            cell.classList.toggle('stis-sendcard-current', position === index);
-            const thumb = el('img');
-            thumb.alt = '';
-            thumb.draggable = false;
-            thumb.dataset.full = (choice.variant || choice.entry).url;
-            cell.title = shortDescription(choice.entry);
-            cell.append(thumb, el('span', 'stis-sendcard-num', String(position + 1)));
-            const moves = movesOf(choice);
-            media.add(thumb, moves);
-            if (moves && !media.animates) {
-                const moving = el('span', 'stis-anim-badge');
-                moving.appendChild(el('i', 'fa-solid fa-play'));
-                cell.appendChild(moving);
+        const more = el('div', 'stis-lib-more-cells');
+        grid.appendChild(more);
+        let drawn = 0;
+        const drawSome = count => {
+            const cells = document.createDocumentFragment();
+            for (const stop = Math.min(list.length, drawn + count); drawn < stop; drawn++) {
+                cells.appendChild(sendCell(list[drawn]));
             }
-            cell.addEventListener('click', () => {
-                index = position;
-                browseBox.hidden = true;
-                media?.close();
-                draw();
-            });
-            grid.appendChild(cell);
+            more.before(cells);
+            if (drawn >= list.length) {
+                more.remove();
+                pager?.disconnect();
+            }
+        };
+        pager?.disconnect();
+        pager = typeof IntersectionObserver === 'function' ? new IntersectionObserver(seen => {
+            if (seen.some(item => item.isIntersecting) && more.isConnected) {
+                drawSome(60);
+            }
+        }, { root: grid, rootMargin: '900px 0px' }) : null;
+        drawSome(pager ? 60 : list.length);
+        if (more.isConnected) {
+            pager.observe(more);
         }
+    };
+    let pager = null;
+    const sendCell = choice => {
+        const position = options.indexOf(choice);
+        const cell = el('div', 'stis-sendcard-cell');
+        cell.classList.toggle('stis-sendcard-current', position === index);
+        const thumb = el('img');
+        thumb.alt = '';
+        thumb.draggable = false;
+        thumb.dataset.full = (choice.variant || choice.entry).url;
+        cell.title = shortDescription(choice.entry);
+        cell.append(thumb, el('span', 'stis-sendcard-num', String(position + 1)));
+        const moves = movesOf(choice);
+        media.add(thumb, moves);
+        if (moves && !media.animates) {
+            const moving = el('span', 'stis-anim-badge');
+            moving.appendChild(el('i', 'fa-solid fa-play'));
+            cell.appendChild(moving);
+        }
+        cell.addEventListener('click', () => {
+            index = position;
+            browseBox.hidden = true;
+            media?.close();
+            draw();
+        });
+        return cell;
     };
     let findTimer = null;
     find.addEventListener('input', () => {

@@ -2720,3 +2720,67 @@ textarea.stis-sent-prompt-text {
     opacity: 0.85;
     font-size: 0.9em;
 }
+
+.stis-lib-active {
+    flex-wrap: wrap;
+    overflow-x: visible;
+    white-space: normal;
+}
+
+.stis-lib-active .stis-fchip,
+.stis-lib-pick .stis-fchip {
+    font-size: 0.9em;
+    padding: 4px 10px;
+    border-radius: 14px;
+}
+
+.stis-fchip-need {
+    background: color-mix(in srgb, #3c9a5f 35%, transparent);
+    border-color: #3c9a5f;
+}
+
+.stis-fchip-not {
+    background: color-mix(in srgb, #c0504d 35%, transparent);
+    border-color: #c0504d;
+    text-decoration: line-through;
+}
+
+.stis-fchip-add {
+    font-weight: bold;
+    border-style: dashed;
+}
+
+.stis-lib-pick {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 4px 0;
+    padding: 6px;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    max-height: 50vh;
+}
+
+.stis-lib-pick[hidden] {
+    display: none;
+}
+
+.stis-lib-pick-list {
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.stis-lib-pick-group > summary {
+    cursor: pointer;
+    padding: 4px 0;
+    font-weight: bold;
+}
+
+.stis-lib-pick-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 0 6px;
+}

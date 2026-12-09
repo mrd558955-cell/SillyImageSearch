@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.87.0';
+const VERSION = '2.88.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -1203,7 +1203,69 @@ function dropFirefoxBlobs() {
     firefox.ready.clear();
 }
 
+const BLOCK_PAGE = /captcha|just a moment|cf-chl|cf_chl|challenge-platform|attention required/i;
+
+function apiHostFor(host) {
+    const name = String(host || '').toLowerCase().replace(/^www\./, '');
+    const hosts = settings().apiHosts || {};
+    const site = Object.keys(hosts).find(domain => name === domain || name === `www.${domain}`);
+    return site ? hosts[site] : '';
+}
+
+function apiAddress(url) {
+    if (!/[?&]page=dapi(&|$)/.test(String(url))) {
+        return url;
+    }
+    return String(url).replace(/^https:\/\/([^/]+)/, (all, host) => {
+        const api = apiHostFor(host);
+        return api ? `https://${api}` : all;
+    });
+}
+
+function blockedPage(result) {
+    return Boolean(result) && (result.status === 403 || result.status === 503 || result.status === 429 || !result.data) && BLOCK_PAGE.test(String(result.text || '').slice(0, 20000));
+}
+
 async function request(url, options = {}) {
+    const moved = apiAddress(url);
+    const host = hostOf(url).toLowerCase().replace(/^www\./, '');
+    const canMove = moved === url && /[?&]page=dapi(&|$)/.test(String(url)) && !host.startsWith('api.');
+    let result;
+    try {
+        result = await requestOnce(moved, options);
+    } catch (error) {
+        if (!canMove || !(error instanceof BlockedError)) {
+            throw error;
+        }
+        result = { ok: false, status: 0, text: 'captcha', data: null, error };
+    }
+    if (!canMove || !blockedPage(result)) {
+        return result;
+    }
+    const other = String(url).replace(/^https:\/\/[^/]+/, `https://api.${host}`);
+    let second;
+    try {
+        second = await requestOnce(other, options);
+    } catch {
+        if (result.error) {
+            throw result.error;
+        }
+        return result;
+    }
+    if (!second.ok || blockedPage(second)) {
+        if (result.error) {
+            throw result.error;
+        }
+        return result;
+    }
+    const s = settings();
+    s.apiHosts = { ...(s.apiHosts || {}), [host]: `api.${host}` };
+    save();
+    toastr.info(`${host} answers searches on api.${host}: the extension uses that address from now on (post links stay on ${host}).`, 'Image Search');
+    return second;
+}
+
+async function requestOnce(url, options = {}) {
     const s = settings();
     const { identify = true, ...rest } = options;
     if (throughFirefox(url)) {
@@ -1518,8 +1580,9 @@ function siteAnswer(result) {
     if (/^\(\uFFFD\/\uFFFD/.test(text)) {
         return `${result?.status ?? '?'} with zstd-compressed data that SillyTavern's proxy did not unpack; SillyTavern 1.19.0 and later fix this, so update SillyTavern`;
     }
+    const captcha = /captcha/i.test(text);
     const cloudflare = /just a moment|cf-chl|cf_chl|challenge-platform|attention required|cloudflare/i.test(text);
-    return `${result?.status ?? '?'}${plain ? ` "${plain.slice(0, 70)}"` : ''}${cloudflare ? ' (a Cloudflare check, which stops SillyTavern\'s server)' : ''}`;
+    return `${result?.status ?? '?'}${plain ? ` "${plain.slice(0, 70)}"` : ''}${captcha ? ' (the site\'s CAPTCHA check, which stops SillyTavern\'s server)' : cloudflare ? ' (a Cloudflare check, which stops SillyTavern\'s server)' : ''}`;
 }
 
 function siteVerdict(answer, domain) {
@@ -17104,8 +17167,18 @@ async function openPicker(initialTags = null, focus = null) {
     let previewState = null;
     let libraryOrder = [];
     let libMedia = null;
-    const libFilter = new Set();
-    let libMoreOpen = false;
+    const libFilter = new Map();
+    let libPickOpen = false;
+    let libCounts = new Map();
+    const libPickGroups = new Set();
+    const libPick = el('div', 'stis-lib-pick');
+    libPick.hidden = true;
+    const libPickSearch = el('input', 'text_pole stis-lib-pick-search');
+    libPickSearch.type = 'search';
+    libPickSearch.placeholder = 'Search the filters…';
+    const libPickList = el('div', 'stis-lib-pick-list');
+    const libPickDone = el('div', 'menu_button', 'Done');
+    libPick.append(libPickSearch, libPickList, libPickDone);
     let dupes = null;
     let dupeScan = 0;
     let reps = [];
@@ -19967,55 +20040,105 @@ async function openPicker(initialTags = null, focus = null) {
         });
     }
 
-    function renderLibFilters() {
-        ui.libFilters.innerHTML = '';
-        const counts = new Map();
-        library.entries.forEach(entry => entryFacets(entry).forEach(key => counts.set(key, (counts.get(key) || 0) + 1)));
-        [...libFilter].filter(key => !counts.has(key)).forEach(key => libFilter.delete(key));
-        const more = el('details', 'stis-lib-more');
-        more.open = libMoreOpen;
-        more.addEventListener('toggle', () => {
-            libMoreOpen = more.open;
-        });
-        more.appendChild(el('summary', '', 'More filters'));
-        const groups = [['check', 'Check', ui.libFilters], ['file', 'Type', ui.libFilters], ['pose', 'Pose', ui.libFilters], ['mood', 'Mood', ui.libFilters], ...categories().map(category => [category.id, category.label, more])];
-        for (const [group, label, parent] of groups) {
-            const keys = [...counts.keys()].filter(key => key.startsWith(`${group}:`)).sort((a, b) => counts.get(b) - counts.get(a) || a.localeCompare(b));
-            if (!keys.length) {
+    function filterGroups() {
+        return [['check', 'Check'], ['file', 'Type'], ['pose', 'Pose'], ['mood', 'Mood'], ...categories().map(category => [category.id, category.label]), ['card', 'Filing card']];
+    }
+
+    function filterValue(key) {
+        return key === 'card:none' ? 'no filing card' : key.slice(key.indexOf(':') + 1);
+    }
+
+    function filterLabel(key) {
+        const group = filterGroups().find(([id]) => key.startsWith(`${id}:`));
+        return key === 'card:none' ? 'no filing card' : `${group ? group[1] : key.slice(0, key.indexOf(':'))}: ${filterValue(key)}`;
+    }
+
+    function cycleFilter(key) {
+        const mode = libFilter.get(key);
+        if (!mode) {
+            libFilter.set(key, 'need');
+        } else if (mode === 'need') {
+            libFilter.set(key, 'not');
+        } else {
+            libFilter.delete(key);
+        }
+        renderLibrary();
+    }
+
+    function filterChip(key, text) {
+        const mode = libFilter.get(key);
+        const chip = el('span', `stis-fchip${mode ? ` stis-fchip-${mode}` : ''}`, `${mode === 'not' ? '− ' : mode === 'need' ? '+ ' : ''}${text}`);
+        chip.title = 'Tap: required, tap again: left out, a third time: off';
+        chip.addEventListener('click', () => cycleFilter(key));
+        return chip;
+    }
+
+    function renderPickList() {
+        libPickList.innerHTML = '';
+        const text = libPickSearch.value.trim().toLowerCase();
+        for (const [group, label] of filterGroups()) {
+            const keys = [...libCounts.keys()].filter(key => key.startsWith(`${group}:`)).sort((a, b) => libCounts.get(b) - libCounts.get(a) || a.localeCompare(b));
+            const shown = text ? keys.filter(key => `${label} ${filterValue(key)}`.toLowerCase().includes(text)) : keys;
+            if (!shown.length) {
                 continue;
             }
-            const row = el('div', 'stis-lib-filter-row');
-            row.appendChild(el('small', 'stis-lib-filter-label', label));
-            for (const key of keys) {
-                const chip = el('span', 'stis-fchip', `${key.slice(group.length + 1)} ${counts.get(key)}`);
-                chip.classList.toggle('stis-fchip-on', libFilter.has(key));
-                chip.addEventListener('click', () => {
-                    if (libFilter.has(key)) {
-                        libFilter.delete(key);
+            const box = el('details', 'stis-lib-pick-group');
+            box.open = Boolean(text) || libPickGroups.has(group);
+            box.addEventListener('toggle', () => {
+                if (!text) {
+                    if (box.open) {
+                        libPickGroups.add(group);
                     } else {
-                        libFilter.add(key);
+                        libPickGroups.delete(group);
                     }
-                    renderLibrary();
-                });
-                row.appendChild(chip);
-            }
-            parent.appendChild(row);
-        }
-        if (more.childElementCount > 1) {
-            ui.libFilters.appendChild(more);
-        }
-        if (counts.has('card:none')) {
-            const row = el('div', 'stis-lib-filter-row');
-            const chip = el('span', 'stis-fchip', `no filing card ${counts.get('card:none')}`);
-            chip.classList.toggle('stis-fchip-on', libFilter.has('card:none'));
-            chip.addEventListener('click', () => {
-                libFilter[libFilter.has('card:none') ? 'delete' : 'add']('card:none');
-                renderLibrary();
+                }
             });
-            row.appendChild(chip);
-            ui.libFilters.appendChild(row);
+            const picked = shown.filter(key => libFilter.has(key)).length;
+            box.appendChild(el('summary', '', `${label} (${shown.length})${picked ? ` · ${picked} on` : ''}`));
+            const items = el('div', 'stis-lib-pick-items');
+            shown.forEach(key => items.appendChild(filterChip(key, `${filterValue(key)} ${libCounts.get(key)}`)));
+            box.appendChild(items);
+            libPickList.appendChild(box);
         }
-        ui.libFilters.hidden = !ui.libFilters.childElementCount;
+        if (!libPickList.childElementCount) {
+            libPickList.appendChild(el('small', 'stis-help', text ? 'No filter matches.' : 'No filters yet: pictures get them from their filing cards.'));
+        }
+    }
+
+    libPickSearch.addEventListener('input', renderPickList);
+    libPickDone.addEventListener('click', () => {
+        libPickOpen = false;
+        renderLibFilters();
+    });
+
+    function renderLibFilters() {
+        ui.libFilters.innerHTML = '';
+        if (!libPick.parentElement) {
+            ui.libFilters.after(libPick);
+        }
+        const counts = new Map();
+        library.entries.forEach(entry => entryFacets(entry).forEach(key => counts.set(key, (counts.get(key) || 0) + 1)));
+        [...libFilter.keys()].filter(key => !counts.has(key)).forEach(key => libFilter.delete(key));
+        libCounts = counts;
+        const row = el('div', 'stis-lib-filter-row stis-lib-active');
+        for (const key of libFilter.keys()) {
+            row.appendChild(filterChip(key, filterLabel(key)));
+        }
+        const add = el('span', 'stis-fchip stis-fchip-add', libPickOpen ? '× Close' : '+ Filter');
+        add.addEventListener('click', () => {
+            libPickOpen = !libPickOpen;
+            renderLibFilters();
+            if (libPickOpen) {
+                libPickSearch.focus();
+            }
+        });
+        row.appendChild(add);
+        ui.libFilters.appendChild(row);
+        ui.libFilters.hidden = !counts.size && !libFilter.size;
+        libPick.hidden = !libPickOpen || ui.libFilters.hidden;
+        if (!libPick.hidden) {
+            renderPickList();
+        }
     }
 
     const LIB_ORDERS = [['fit', 'Best fit', 'Pictures that fit the chat and the tags first'], ['new', 'Newest', 'Last saved first'], ['used', 'Last used', 'Last sent first']];
@@ -20182,7 +20305,7 @@ async function openPicker(initialTags = null, focus = null) {
         if (libFilter.size) {
             ranked = ranked.filter(({ entry }) => {
                 const facets = entryFacets(entry);
-                return [...libFilter].every(key => facets.includes(key));
+                return [...libFilter].every(([key, mode]) => (mode === 'not' ? !facets.includes(key) : facets.includes(key)));
             });
         }
         if (s.libKind && s.libKind !== 'all') {
@@ -21344,6 +21467,23 @@ function buildSettings() {
                 showFirefox();
             });
             viaLabel.append(via, el('span', '', ' Through Firefox (needs the Fetcher add-on)'));
+            const api = el('input', 'text_pole');
+            api.type = 'text';
+            api.placeholder = 'API address (optional)';
+            api.title = 'For a site whose searches go to another address, like api.site.com. Found by itself when the site answers searches with a CAPTCHA.';
+            api.value = s.apiHosts?.[entry.domain] || '';
+            api.addEventListener('change', () => {
+                const value = api.value.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+                api.value = value;
+                s.apiHosts = { ...(s.apiHosts || {}) };
+                if (value && value !== entry.domain) {
+                    s.apiHosts[entry.domain] = value;
+                } else {
+                    delete s.apiHosts[entry.domain];
+                }
+                clearTagCache();
+                save();
+            });
             const pass = el('div', 'menu_button', 'Do the Cloudflare check');
             pass.title = `Open ${entry.domain} in Firefox now, to pass its check`;
             pass.hidden = !via.checked;
@@ -21364,7 +21504,7 @@ function buildSettings() {
                 await checkSite(siteEntries().find(item => item.domain === entry.domain) || entry, result);
                 check.classList.remove('disabled');
             });
-            row.append(login, key, kind, viaLabel, pass, check, result);
+            row.append(login, key, kind, api, viaLabel, pass, check, result);
             box.appendChild(row);
         }
     };

@@ -142,6 +142,7 @@
 
 .stis-grid {
     flex: 1;
+    min-height: 200px;
     overflow-y: auto;
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -2503,6 +2504,9 @@ textarea.stis-sent-prompt-text {
     gap: 4px 10px;
     align-items: center;
     padding: 4px 0;
+    flex: none;
+    max-height: 30vh;
+    overflow-y: auto;
 }
 
 .stis-pixiv-bar[hidden] {
@@ -2516,11 +2520,43 @@ textarea.stis-sent-prompt-text {
     align-items: center;
 }
 
+.stis-pixiv-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    align-items: center;
+    flex-basis: 100%;
+}
+
+.stis-pixiv-panel {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    align-items: center;
+    flex-basis: 100%;
+}
+
+.stis-pixiv-panel[hidden] {
+    display: none;
+}
+
+.stis-pixiv-panel > .stis-help {
+    flex-basis: 100%;
+    opacity: 0.7;
+}
+
 .stis-pixiv-words {
     display: flex;
-    flex-direction: column;
-    gap: 4px;
+    flex-wrap: nowrap;
+    gap: 4px 10px;
+    overflow-x: auto;
     flex-basis: 100%;
+    padding-bottom: 2px;
+}
+
+.stis-pixiv-words .stis-pixiv-group {
+    flex-wrap: nowrap;
+    flex: none;
 }
 
 .stis-pixiv-word {

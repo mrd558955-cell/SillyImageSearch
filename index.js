@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.91.0';
+const VERSION = '2.91.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -766,39 +766,82 @@ function pixivModelReady() {
     return pixivSettings().englishAi !== false && Boolean(s.tagProfile || visionProfileId());
 }
 
-async function withPixivEnglish(tags) {
-    const list = [...new Set((tags || []).map(normalizeTag).filter(Boolean))];
+const pixivTried = new Set();
+const pixivWaiting = { tags: new Set(), done: new Set(), timer: null };
+
+async function translatePixivTags(tags) {
     const kept = deviceCache('pixivEnglish');
-    const missing = list.filter(tag => JAPANESE.test(tag) && !pixivEnglish(tag) && !(tag in kept)).slice(0, 30);
-    if (missing.length) {
-        const found = {};
-        for (const jp of missing.slice(0, 12)) {
-            found[jp] = await danbooruEnglish(jp).catch(() => '');
-        }
-        const still = missing.filter(jp => !found[jp]);
-        if (still.length && pixivModelReady()) {
-            try {
-                const reply = String(await textAsk(fillTemplate(promptPart('pixivEnglishPrompt'), { tags: still.join('\n') }), 40 + still.length * 20));
-                const answers = new Map();
-                reply.split('\n').forEach(line => {
-                    const match = line.replace(/^[\s*•\-\d.)]+/, '').match(/^(.+?)\s*[:：]\s*(.+)$/);
-                    if (match) {
-                        answers.set(normalizeTag(match[1]), normalizeTag(match[2].replace(/[`*"'.]/g, '')));
-                    }
-                });
-                still.forEach(jp => {
-                    const en = answers.get(jp);
-                    found[jp] = !en || /^none\b/.test(en) || JAPANESE.test(en) ? '' : en;
-                });
-            } catch (error) {
-                console.warn('[Image Search] could not put Pixiv tags into English', error);
-                still.forEach(jp => delete found[jp]);
-            }
-        } else {
+    const missing = [...new Set(tags)].filter(tag => JAPANESE.test(tag) && !pixivEnglish(tag) && !(tag in kept) && !pixivTried.has(tag)).slice(0, 40);
+    if (!missing.length) {
+        return;
+    }
+    missing.forEach(tag => pixivTried.add(tag));
+    const found = {};
+    const helper = danbooruHelper() ? missing.slice(0, 12) : [];
+    for (let at = 0; at < helper.length; at += 4) {
+        const part = helper.slice(at, at + 4);
+        const answers = await Promise.all(part.map(jp => danbooruEnglish(jp).catch(() => '')));
+        part.forEach((jp, index) => {
+            found[jp] = answers[index];
+        });
+    }
+    const still = missing.filter(jp => !found[jp]);
+    if (still.length && pixivModelReady()) {
+        try {
+            const reply = String(await textAsk(fillTemplate(promptPart('pixivEnglishPrompt'), { tags: still.join('\n') }), 40 + still.length * 20));
+            const answers = new Map();
+            reply.split('\n').forEach(line => {
+                const match = line.replace(/^[\s*•\-\d.)]+/, '').match(/^(.+?)\s*[:：]\s*(.+)$/);
+                if (match) {
+                    answers.set(normalizeTag(match[1]), normalizeTag(match[2].replace(/[`*"'.]/g, '')));
+                }
+            });
+            still.forEach(jp => {
+                const en = answers.get(jp);
+                found[jp] = !en || /^none\b/.test(en) || JAPANESE.test(en) ? '' : en;
+            });
+        } catch (error) {
+            console.warn('[Image Search] could not put Pixiv tags into English', error);
             still.forEach(jp => delete found[jp]);
         }
-        keepPixivEnglish(found);
+    } else {
+        still.forEach(jp => delete found[jp]);
     }
+    keepPixivEnglish(found);
+}
+
+function pixivLabel(tag) {
+    const en = JAPANESE.test(tag) ? pixivEnglish(tag) : '';
+    return en ? `${tag} · ${en.replace(/_/g, ' ')}` : tag;
+}
+
+function translateSoon(tags, done) {
+    const kept = deviceCache('pixivEnglish');
+    const wanted = tags.filter(tag => JAPANESE.test(tag) && !pixivEnglish(tag) && !(tag in kept) && !pixivTried.has(tag));
+    if (!wanted.length) {
+        return;
+    }
+    wanted.forEach(tag => pixivWaiting.tags.add(tag));
+    pixivWaiting.done.add(done);
+    clearTimeout(pixivWaiting.timer);
+    pixivWaiting.timer = setTimeout(async () => {
+        const list = [...pixivWaiting.tags];
+        const callbacks = [...pixivWaiting.done];
+        pixivWaiting.tags.clear();
+        pixivWaiting.done.clear();
+        await translatePixivTags(list).catch(() => {});
+        callbacks.forEach(callback => {
+            try {
+                callback();
+            } catch {
+            }
+        });
+    }, 500);
+}
+
+async function withPixivEnglish(tags) {
+    const list = [...new Set((tags || []).map(normalizeTag).filter(Boolean))];
+    await translatePixivTags(list.slice(0, 30));
     const out = [];
     for (const tag of list) {
         out.push(tag);
@@ -17973,6 +18016,11 @@ async function openPicker(initialTags = null, focus = null) {
     };
 
     const renderChips = () => {
+        translateSoon(tags, () => {
+            if (!closed) {
+                renderChips();
+            }
+        });
         ui.chips.querySelectorAll('.stis-chip').forEach(chip => chip.remove());
         const domain = ui.site.value;
         const cap = capFor(domain);
@@ -17997,7 +18045,7 @@ async function openPicker(initialTags = null, focus = null) {
                 chip.classList.add('stis-chip-open');
             }
             chip.draggable = true;
-            chip.appendChild(el('span', '', tag));
+            chip.appendChild(el('span', '', pixivLabel(tag)));
             const remove = el('i', 'fa-solid fa-xmark stis-chip-x');
             remove.title = 'Remove from this search';
             remove.addEventListener('click', event => {
@@ -18126,6 +18174,19 @@ async function openPicker(initialTags = null, focus = null) {
             return;
         }
         const p = pixivSettings();
+        const line = el('div', 'stis-pixiv-line');
+        const panel = el('div', 'stis-pixiv-panel');
+        panel.hidden = !p.filtersOpen;
+        const toggle = el('span', 'stis-fchip', `Filters ${p.filtersOpen ? '▴' : '▾'}`);
+        toggle.classList.toggle('stis-fchip-on', Boolean(p.filtersOpen));
+        toggle.title = 'Kind, order, match and AI';
+        toggle.addEventListener('click', () => {
+            p.filtersOpen = !p.filtersOpen;
+            save();
+            renderPixivBar();
+        });
+        line.appendChild(toggle);
+        ui.pixivBar.append(line, panel);
         const group = (label, key, choices) => {
             const row = el('span', 'stis-pixiv-group');
             row.appendChild(el('small', 'stis-lib-filter-label', label));
@@ -18143,14 +18204,13 @@ async function openPicker(initialTags = null, focus = null) {
                 });
                 row.appendChild(chip);
             }
-            ui.pixivBar.appendChild(row);
+            panel.appendChild(row);
         };
         group('Kind', 'kind', [['all', 'All'], ['illust', 'Illustrations'], ['manga', 'Manga'], ['ugoira', 'Animated', 'Pixiv animations, saved as GIFs']]);
         group('Order', 'order', [['date_d', 'Newest'], ['date', 'Oldest']]);
         group('Match', 'match', [['s_tag', 'Part of a tag'], ['s_tag_full', 'Whole tag'], ['s_tc', 'Title and caption']]);
         group('AI', 'hideAi', [[false, 'Show'], [true, 'Hide', 'Leave out works marked as AI-generated']]);
-        const shortcuts = el('span', 'stis-pixiv-group');
-        shortcuts.appendChild(el('small', 'stis-lib-filter-label', 'Yours'));
+        panel.appendChild(el('small', 'stis-help', 'Paste a Pixiv link (a work or an artist) as a tag to open it. Every search here is one request to Pixiv, so nothing is fetched until you press Search.'));
         for (const [word, text, title] of [['pixiv:bookmarks', 'Bookmarks', 'Your public Pixiv bookmarks'], ['pixiv:following', 'Following', 'New works of the artists you follow']]) {
             const chip = el('span', 'stis-fchip', text);
             chip.title = title;
@@ -18161,11 +18221,9 @@ async function openPicker(initialTags = null, focus = null) {
                 renderPixivBar();
                 runSearch();
             });
-            shortcuts.appendChild(chip);
+            line.appendChild(chip);
         }
-        ui.pixivBar.appendChild(shortcuts);
-        renderPixivWords();
-        ui.pixivBar.appendChild(el('small', 'stis-help', 'Paste a Pixiv link (a work or an artist) as a tag to open it. Every search here is one request to Pixiv, so nothing is fetched until you ask.'));
+        renderPixivWords(line);
     }
 
     const addPixivTag = tag => {
@@ -18180,15 +18238,20 @@ async function openPicker(initialTags = null, focus = null) {
 
     const pixivChip = (entry, count = 0) => {
         const en = entry.en || pixivEnglish(entry.tag);
+        if (!en) {
+            translateSoon([entry.tag], () => {
+                if (!closed) {
+                    renderPixivBar();
+                }
+            });
+        }
         const chip = el('span', 'stis-fchip stis-pixiv-word', `${entry.tag.replace(/_/g, ' ')}${en ? ` · ${en.replace(/_/g, ' ')}` : ''}${count ? ` · ${count.toLocaleString()}` : ''}`);
         chip.title = 'Add this tag to the search';
         return chip;
     };
 
-    function renderPixivWords() {
+    function renderPixivWords(line) {
         const row = el('div', 'stis-pixiv-words');
-        const head = el('span', 'stis-pixiv-group');
-        head.appendChild(el('small', 'stis-lib-filter-label', 'Japanese tags'));
         const find = el('span', 'stis-fchip stis-fchip-add', 'Find on Pixiv');
         find.title = 'Ask Pixiv for its tags that match the word in the tag box (or your last tag), with their English and how many works use them. One request to Pixiv.';
         find.addEventListener('click', async () => {
@@ -18210,8 +18273,7 @@ async function openPicker(initialTags = null, focus = null) {
                 renderPixivBar();
             }
         });
-        head.appendChild(find);
-        row.appendChild(head);
+        line.appendChild(find);
         if (pixivFound) {
             const found = el('span', 'stis-pixiv-group');
             found.appendChild(el('small', 'stis-lib-filter-label', `“${pixivFound.word.replace(/_/g, ' ')}”`));
@@ -18287,7 +18349,9 @@ async function openPicker(initialTags = null, focus = null) {
                 row.appendChild(group);
             }
         }
-        ui.pixivBar.appendChild(row);
+        if (row.childElementCount) {
+            ui.pixivBar.appendChild(row);
+        }
     }
 
     function renderSites() {
@@ -19221,9 +19285,16 @@ async function openPicker(initialTags = null, focus = null) {
         };
         const goneInfo = el('div', 'stis-tagpick-gone-info');
         goneInfo.hidden = true;
+        const relabel = () => chips.forEach((chip, tag) => {
+            const text = chip.querySelector('.stis-tagpick-text');
+            if (text) {
+                text.textContent = pixivLabel(tag);
+            }
+        });
+        translateSoon(unique, relabel);
         unique.forEach(tag => {
             const chip = el('span', 'stis-tagpick');
-            chip.append(el('span', 'stis-tagpick-star', '★'), el('span', '', tag));
+            chip.append(el('span', 'stis-tagpick-star', '★'), el('span', 'stis-tagpick-text', pixivLabel(tag)));
             chip.title = tags.includes(tag) ? 'Already in the search' : 'Tap to select';
             if (gone[tag]) {
                 chip.classList.add('stis-tagpick-removed');

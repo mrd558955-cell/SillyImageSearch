@@ -29,6 +29,9 @@ async function allowed(url) {
     } catch {
         return false;
     }
+    if (host === 'pximg.net' || host.endsWith('.pximg.net')) {
+        host = 'pixiv.net';
+    }
     return (await allowedSites()).some(site => host === site || host.endsWith(`.${site}`));
 }
 

@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.89.1';
+const VERSION = '2.90.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -655,7 +655,250 @@ function pixivError(result) {
     return `The Pixiv bridge answered ${result?.status ?? '?'}.`;
 }
 
+function pixivRoute() {
+    const p = pixivSettings();
+    return p.enabled && p.route === 'firefox' ? 'firefox' : 'bridge';
+}
+
+function pixivUrl(path) {
+    return !path ? '' : /^https?:\/\//.test(path) ? path : `${BRIDGE}${path}`;
+}
+
+const pixivLocal = { chain: Promise.resolve(), last: 0, cache: new Map(), pausedUntil: 0, pauseMs: 0, lastError: '' };
+
+function pixivCount() {
+    const p = pixivSettings();
+    const day = new Date().toISOString().slice(0, 10);
+    if (p.day !== day) {
+        p.day = day;
+        p.count = 0;
+    }
+    return Number(p.count) || 0;
+}
+
+class PixivError extends Error {}
+
+async function pixivApi(pathAndQuery, cache = true) {
+    const kept = cache ? pixivLocal.cache.get(pathAndQuery) : null;
+    if (kept && Date.now() - kept.at < 15 * 60 * 1000) {
+        return kept.body;
+    }
+    const job = pixivLocal.chain.then(async () => {
+        if (Date.now() < pixivLocal.pausedUntil) {
+            throw new PixivError(`Pixiv asked for a pause; back in ${Math.ceil((pixivLocal.pausedUntil - Date.now()) / 1000)} s.`);
+        }
+        const limit = Number(pixivSettings().limit) || 400;
+        if (pixivCount() >= limit) {
+            throw new PixivError(`Today's Pixiv limit (${limit} requests) is reached. Raise it in Setup → Pixiv, or wait until tomorrow.`);
+        }
+        const wait = pixivLocal.last + 1500 + Math.floor(Math.random() * 400) - Date.now();
+        if (wait > 0) {
+            await new Promise(resolve => setTimeout(resolve, wait));
+        }
+        pixivLocal.last = Date.now();
+        pixivSettings().count = pixivCount() + 1;
+        save();
+        const reply = await firefoxFetch(`https://www.pixiv.net${pathAndQuery}`, false);
+        if (reply.status === 429 || reply.status === 403) {
+            pixivLocal.pauseMs = pixivLocal.pauseMs ? Math.min(30 * 60 * 1000, pixivLocal.pauseMs * 2) : 2 * 60 * 1000;
+            pixivLocal.pausedUntil = Date.now() + pixivLocal.pauseMs;
+            pixivLocal.lastError = `Pixiv answered ${reply.status}; paused for ${Math.round(pixivLocal.pauseMs / 60000)} min.`;
+            throw new PixivError(pixivLocal.lastError);
+        }
+        let data = null;
+        try {
+            data = JSON.parse(reply.text || '');
+        } catch {
+            data = null;
+        }
+        if (!data) {
+            pixivLocal.lastError = reply.error || `Pixiv answered ${reply.status} with something that is not JSON.`;
+            throw new PixivError(pixivLocal.lastError);
+        }
+        if (data.error) {
+            pixivLocal.lastError = String(data.message || 'Pixiv answered with an error.');
+            throw new PixivError(pixivLocal.lastError);
+        }
+        pixivLocal.pauseMs = 0;
+        pixivLocal.lastError = '';
+        return data.body;
+    });
+    pixivLocal.chain = job.catch(() => {});
+    const body = await job;
+    if (cache) {
+        pixivLocal.cache.set(pathAndQuery, { at: Date.now(), body });
+        while (pixivLocal.cache.size > 200) {
+            pixivLocal.cache.delete(pixivLocal.cache.keys().next().value);
+        }
+    }
+    return body;
+}
+
+function pixivRegular(thumb) {
+    return String(thumb || '').replace(/\/c\/[^/]+\//, '/').replace('/custom-thumb/', '/img-master/').replace(/_(?:square|custom)1200\./, '_master1200.');
+}
+
+function pixivTagsOf(list, translations = {}) {
+    return (Array.isArray(list) ? list : []).map(entry => {
+        const tag = typeof entry === 'string' ? entry : entry?.tag;
+        const en = (typeof entry === 'object' && entry?.translation?.en) || translations?.[tag]?.en || translations?.[tag]?.romaji || '';
+        return tag ? { tag: String(tag), en: String(en || '') } : null;
+    }).filter(Boolean);
+}
+
+function pixivWork(work, translations = {}) {
+    const thumb = work.url || work.urls?.thumb || work.urls?.small || '';
+    return {
+        id: String(work.id ?? work.illustId ?? ''),
+        title: String(work.title ?? work.illustTitle ?? ''),
+        kind: Number(work.illustType) === 1 ? 'manga' : Number(work.illustType) === 2 ? 'ugoira' : 'illust',
+        restrict: Number(work.xRestrict) || 0,
+        ai: Number(work.aiType) === 2,
+        pages: Number(work.pageCount) || 1,
+        width: Number(work.width) || 0,
+        height: Number(work.height) || 0,
+        userId: String(work.userId ?? ''),
+        userName: String(work.userName ?? ''),
+        date: String(work.createDate ?? ''),
+        tags: pixivTagsOf(work.tags?.tags || work.tags, translations),
+        thumb,
+        regular: work.urls?.regular || pixivRegular(thumb),
+        original: work.urls?.original || '',
+    };
+}
+
+function pixivWords(raw) {
+    const options = { kind: 'all', mode: 'all', order: 'date_d', match: 's_tag', ai: false };
+    const words = [];
+    let special = null;
+    for (const token of String(raw || '').split(/\s+/).filter(Boolean)) {
+        const option = token.match(/^pixiv-(kind|mode|order|match|ai):(.+)$/);
+        const artwork = token.match(/(?:artworks\/|illust_id=|^pixiv:id:)(\d+)/);
+        const user = token.match(/(?:users\/|member\.php\?id=|^pixiv:user:)(\d+)/);
+        if (option) {
+            options[option[1]] = option[2];
+        } else if (artwork) {
+            special = { what: 'work', id: artwork[1] };
+        } else if (user) {
+            special = { what: 'user', id: user[1] };
+        } else if (token === 'pixiv:bookmarks' || token === 'pixiv:following') {
+            special = { what: token.slice(6) };
+        } else {
+            words.push(token);
+        }
+    }
+    return { options, words, special };
+}
+
+async function pixivSelf() {
+    const p = pixivSettings();
+    if (p.ffUserId) {
+        return p.ffUserId;
+    }
+    const reply = await firefoxFetch('https://www.pixiv.net/', false);
+    const found = String(reply.text || '').match(/"userId"\s*:\s*"(\d+)"|user_id\s*[:=]\s*["']?(\d+)/);
+    p.ffUserId = found ? found[1] || found[2] : '';
+    save();
+    return p.ffUserId;
+}
+
+async function pixivSearchLocal(raw, page) {
+    const { options, words, special } = pixivWords(raw);
+    const p = Math.max(1, Number(page) || 1);
+    if (special?.what === 'work') {
+        return p > 1 ? { items: [], done: true } : { items: [pixivWork(await pixivApi(`/ajax/illust/${special.id}?lang=en`))], done: true };
+    }
+    if (special?.what === 'user') {
+        const all = await pixivApi(`/ajax/user/${special.id}/profile/all?lang=en`);
+        const ids = [...Object.keys(all?.illusts || {}), ...Object.keys(all?.manga || {})].map(Number).sort((a, b) => b - a);
+        const slice = ids.slice((p - 1) * 48, p * 48);
+        if (!slice.length) {
+            return { items: [], done: true };
+        }
+        const works = await pixivApi(`/ajax/user/${special.id}/profile/illusts?${slice.map(id => `ids%5B%5D=${id}`).join('&')}&work_category=illustManga&is_first_page=0&lang=en`);
+        return { items: slice.map(id => works?.works?.[id]).filter(Boolean).map(work => pixivWork(work)), done: p * 48 >= ids.length };
+    }
+    if (special?.what === 'bookmarks') {
+        const me = await pixivSelf();
+        if (!me) {
+            throw new PixivError('Log in to Pixiv in Firefox (pixiv.net) to see your bookmarks.');
+        }
+        const body = await pixivApi(`/ajax/user/${me}/illusts/bookmarks?tag=&offset=${(p - 1) * 48}&limit=48&rest=show&lang=en`);
+        return { items: (body?.works || []).filter(work => work && work.id && !work.isMasked).map(work => pixivWork(work)), done: p * 48 >= (Number(body?.total) || 0) };
+    }
+    if (special?.what === 'following') {
+        const body = await pixivApi(`/ajax/follow_latest/illust?p=${p}&mode=${options.mode === 'r18' ? 'r18' : 'all'}&lang=en`);
+        const items = (body?.thumbnails?.illust || []).map(work => pixivWork(work, body?.tagTranslation));
+        return { items, done: !items.length || p >= 34 };
+    }
+    if (!words.length) {
+        return { items: [], done: true };
+    }
+    const word = words.join(' ');
+    const path = options.kind === 'manga' ? 'manga' : options.kind === 'illust' || options.kind === 'ugoira' ? 'illustrations' : 'artworks';
+    const type = options.kind === 'illust' ? 'illust_and_ugoira' : options.kind === 'ugoira' ? 'ugoira' : options.kind === 'manga' ? 'manga' : 'all';
+    const mode = ['all', 'safe', 'r18'].includes(options.mode) ? options.mode : 'all';
+    const order = options.order === 'date' ? 'date' : 'date_d';
+    const match = ['s_tag', 's_tag_full', 's_tc'].includes(options.match) ? options.match : 's_tag';
+    const body = await pixivApi(`/ajax/search/${path}/${encodeURIComponent(word)}?word=${encodeURIComponent(word)}&order=${order}&mode=${mode}&p=${p}&s_mode=${match}&type=${type}${options.ai === 'hide' ? '&ai_type=1' : ''}&lang=en`);
+    const block = body?.illustManga || body?.illust || body?.manga || {};
+    const items = (block.data || []).filter(work => work && work.id && !work.isAdContainer).map(work => pixivWork(work, body?.tagTranslation));
+    return { items, done: !items.length || p * 60 >= (Number(block.total) || 0) };
+}
+
+async function pixivWorkLocal(id) {
+    const item = pixivWork(await pixivApi(`/ajax/illust/${id}?lang=en`));
+    let pages = [{ thumb: item.thumb, regular: item.regular, original: item.original, width: item.width, height: item.height }];
+    if (item.pages > 1) {
+        const list = await pixivApi(`/ajax/illust/${id}/pages?lang=en`);
+        pages = (Array.isArray(list) ? list : []).map(page => ({ thumb: page.urls?.small || page.urls?.thumb_mini || '', regular: page.urls?.regular || '', original: page.urls?.original || '', width: Number(page.width) || 0, height: Number(page.height) || 0 }));
+    }
+    return { item, pages };
+}
+
+async function pixivCallLocal(path, body = null) {
+    const [route, query = ''] = String(path).split('?');
+    const params = new URLSearchParams(query);
+    if (route === '/status') {
+        const me = await pixivSelf().catch(() => '');
+        return { ok: true, version: `through Firefox (add-on ${firefox.version || '?'})`, loggedIn: Boolean(me), userId: me, userName: '', today: pixivCount(), limit: Number(pixivSettings().limit) || 400, pausedFor: Math.max(0, Math.ceil((pixivLocal.pausedUntil - Date.now()) / 1000)), lastError: pixivLocal.lastError };
+    }
+    if (route === '/search') {
+        return pixivSearchLocal(params.get('word'), params.get('p'));
+    }
+    if (/^\/work\/\d+$/.test(route)) {
+        return pixivWorkLocal(route.split('/')[2]);
+    }
+    if (/^\/ugoira\/\d+$/.test(route)) {
+        const meta = await pixivApi(`/ajax/illust/${route.split('/')[2]}/ugoira_meta?lang=en`);
+        return { zip: meta?.src || '', frames: (meta?.frames || []).map(frame => ({ file: String(frame.file), delay: Number(frame.delay) || 100 })) };
+    }
+    if (route === '/settings') {
+        pixivSettings().limit = Math.max(20, Math.min(5000, Number(body?.limit) || 400));
+        save();
+        return pixivCallLocal('/status');
+    }
+    throw new PixivError('Through Firefox, Pixiv uses your Firefox login: log in at pixiv.net in Firefox.');
+}
+
+async function choosePixivRoute() {
+    const p = pixivSettings();
+    const hello = await firefoxHello(true).catch(() => ({}));
+    if (hello.version && !/^1\.[0-4]\./.test(hello.version)) {
+        p.route = 'firefox';
+        save();
+        return 'firefox';
+    }
+    const bridge = await rawFetch(`${BRIDGE}/status`, { headers: ctx().getRequestHeaders() }).catch(() => null);
+    p.route = bridge?.ok && bridge.data?.ok ? 'bridge' : hello.version ? 'old-addon' : 'none';
+    save();
+    return p.route;
+}
+
 async function bridgeCall(path, body = null) {
+    if (pixivRoute() === 'firefox') {
+        return pixivCallLocal(path, body);
+    }
     const options = body ? { method: 'POST', headers: { ...ctx().getRequestHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { headers: ctx().getRequestHeaders() };
     const result = await rawFetch(`${BRIDGE}${path}`, options);
     if (!result.ok || !result.data || result.data.error) {
@@ -677,8 +920,8 @@ async function pixivFamily(item) {
         }
         return {
             ...item,
-            img: `${BRIDGE}${page.regular}`,
-            thumb: `${BRIDGE}${page.thumb || page.regular}`,
+            img: pixivUrl(page.regular),
+            thumb: pixivUrl(page.thumb || page.regular),
             alts: [],
             anim: '',
             page: `${item.page}#${index + 1}`,
@@ -744,11 +987,21 @@ async function frameData(bytes, width, height) {
 
 async function ugoiraGif(id) {
     const meta = await bridgeCall(`/ugoira/${id}`);
-    const response = await fetch(`${BRIDGE}${meta.zip}`, { headers: ctx().getRequestHeaders() });
-    if (!response.ok) {
-        throw new Error(`Could not get the animation's frames (${response.status}).`);
+    let zipBytes;
+    if (/^https?:\/\//.test(meta.zip)) {
+        const reply = await firefoxFetch(meta.zip, true);
+        if (!reply.ok || !reply.bytes) {
+            throw new Error(`Could not get the animation's frames (${reply.status || reply.error || '?'}).`);
+        }
+        zipBytes = reply.bytes;
+    } else {
+        const response = await fetch(`${BRIDGE}${meta.zip}`, { headers: ctx().getRequestHeaders() });
+        if (!response.ok) {
+            throw new Error(`Could not get the animation's frames (${response.status}).`);
+        }
+        zipBytes = await response.arrayBuffer();
     }
-    const files = readZip(await response.arrayBuffer());
+    const files = readZip(zipBytes);
     const frames = (meta.frames || []).filter(frame => files.has(frame.file));
     if (!frames.length) {
         throw new Error('The animation has no frames.');
@@ -1084,6 +1337,9 @@ async function firefoxHello(force = false) {
 
 function siteOfHost(host) {
     const name = String(host || '').toLowerCase().replace(/^www\./, '');
+    if (pixivRoute() === 'firefox' && /(^|\.)(pixiv\.net|pximg\.net)$/.test(name)) {
+        return PIXIV;
+    }
     return Object.keys(settings().viaFirefox || {}).find(site => settings().viaFirefox[site] && (name === site || name.endsWith(`.${site}`))) || '';
 }
 
@@ -1227,6 +1483,17 @@ function blockedPage(result) {
 }
 
 async function request(url, options = {}) {
+    if (String(url).startsWith(BRIDGE) && pixivRoute() === 'firefox') {
+        try {
+            return { ok: true, status: 200, text: '', data: await pixivCallLocal(String(url).slice(BRIDGE.length)) };
+        } catch (error) {
+            if (error instanceof BlockedError) {
+                throw error;
+            }
+            const message = String(error?.message || error);
+            return { ok: false, status: 502, text: message, data: { error: message } };
+        }
+    }
     const moved = apiAddress(url);
     const host = hostOf(url).toLowerCase().replace(/^www\./, '');
     const canMove = moved === url && /[?&]page=dapi(&|$)/.test(String(url)) && !host.startsWith('api.');
@@ -1445,9 +1712,9 @@ const ENGINES = {
             return [...userTags.map(tag => tag.replace(/_/g, ' ')), `pixiv-mode:${mode}`, `pixiv-kind:${p.kind || 'all'}`, `pixiv-order:${p.order || 'date_d'}`, `pixiv-match:${p.match || 's_tag'}`, ...(p.hideAi ? ['pixiv-ai:hide'] : [])];
         },
         parse: result => (result.ok && result.data && Array.isArray(result.data.items) ? result.data.items : null),
-        image: post => (post.regular ? `${BRIDGE}${post.regular}` : ''),
-        full: post => (post.regular ? `${BRIDGE}${post.regular}` : ''),
-        thumb: post => (post.thumb ? `${BRIDGE}${post.thumb}` : ''),
+        image: post => pixivUrl(post.regular),
+        full: post => pixivUrl(post.regular),
+        thumb: post => pixivUrl(post.thumb),
         postUrl: post => `https://www.pixiv.net/artworks/${post.id}`,
         siteUrl: (origin, tags) => `https://www.pixiv.net/tags/${encodeURIComponent(tags.filter(tag => !tag.startsWith('pixiv-') && !tag.startsWith('-')).join(' '))}/artworks`,
         parentId: () => '',
@@ -20982,13 +21249,14 @@ function buildSettings() {
                         </div>
                         <details class="stis-set stis-prompt-parts" id="st_imagesearch_pixiv_box">
                             <summary class="stis-label">Pixiv</summary>
-                            <small class="stis-help">Pixiv has no public way in for programs, so it goes through the Pixiv bridge: a small plugin in SillyTavern's server that uses your own Pixiv login and says honestly what it is. It asks Pixiv only when you search, open a work or save one, one request at a time and spaced out; searches are kept for 15 minutes, it pauses by itself when Pixiv asks it to slow down, and it stops at the daily limit below. Pixiv is a choice of its own in the picker and never part of All sites. Your login stays on the server, in SillyTavern's data folder.</small>
+                            <small class="stis-help">Easiest: with the SillyImageSearch Fetcher add-on (1.5.0 or later) in this Firefox, log in to pixiv.net in Firefox once, then tick "Search Pixiv". Nothing else to install or paste. Without the add-on, the Pixiv bridge below is used.</small>
+                            <small class="stis-help">Without the add-on, it goes through the Pixiv bridge: a small plugin in SillyTavern's server that uses your own Pixiv login and says honestly what it is. Either way it asks Pixiv only when you search, open a work or save one, one request at a time and spaced out; searches are kept for 15 minutes, it pauses by itself when Pixiv asks it to slow down, and it stops at the daily limit below. Pixiv is a choice of its own in the picker and never part of All sites. With the bridge, your login stays on the server, in SillyTavern's data folder.</small>
                             <label class="checkbox_label"><input type="checkbox" id="st_imagesearch_pixiv"> <span>Search Pixiv</span></label>
                             <small id="st_imagesearch_pixiv_status" class="stis-help"></small>
                             <div class="st-imagesearch-row"><input type="password" id="st_imagesearch_pixiv_cookie" class="text_pole" placeholder="PHPSESSID" autocomplete="off"><div id="st_imagesearch_pixiv_login" class="menu_button">Log in</div><div id="st_imagesearch_pixiv_logout" class="menu_button">Log out</div></div>
                             <small class="stis-help">Your login is the PHPSESSID cookie of a browser where you are logged in to Pixiv (on a computer: open pixiv.net, press F12, Storage or Application → Cookies → www.pixiv.net → PHPSESSID, copy its value). It looks like 12345678_AbCdEf…. Without it, Pixiv shows no R-18 works and no bookmarks or follows. For R-18, also turn it on in your Pixiv account settings.</small>
                             <div class="st-imagesearch-row"><span>Pixiv requests a day, at most</span><input type="number" min="20" max="5000" id="st_imagesearch_pixiv_limit" class="text_pole"></div>
-                            <div id="st_imagesearch_pixiv_check" class="menu_button">Check the bridge</div>
+                            <div id="st_imagesearch_pixiv_check" class="menu_button">Check Pixiv</div>
                         </details>
                         <details class="stis-set stis-prompt-parts">
                             <summary class="stis-label">Tags across sites</summary>
@@ -21687,21 +21955,46 @@ function buildSettings() {
     const pixivBox = document.getElementById('st_imagesearch_pixiv');
     const pixivStatus = document.getElementById('st_imagesearch_pixiv_status');
     const pixivLimit = document.getElementById('st_imagesearch_pixiv_limit');
+    const pixivLogin = document.getElementById('st_imagesearch_pixiv_cookie').closest('.st-imagesearch-row');
+    const pixivLoginHelp = pixivLogin.nextElementSibling;
     const showPixiv = async () => {
-        pixivStatus.textContent = 'Checking the bridge…';
+        pixivStatus.textContent = 'Checking…';
+        const route = await choosePixivRoute();
+        pixivLogin.hidden = route === 'firefox';
+        pixivLoginHelp.hidden = route === 'firefox';
+        if (route === 'old-addon') {
+            pixivStatus.textContent = `Update the SillyImageSearch Fetcher add-on to 1.5.0 or later (yours is ${firefox.version}): then Pixiv goes through Firefox with your own Pixiv login, nothing else to set.`;
+            return;
+        }
+        if (route === 'none') {
+            pixivStatus.textContent = 'Pixiv needs the SillyImageSearch Fetcher add-on in this Firefox (1.5.0 or later; then just log in to pixiv.net in Firefox), or the Pixiv bridge on SillyTavern\'s server.';
+            return;
+        }
         try {
             const st = await bridgeCall('/status');
+            if (route === 'firefox') {
+                pixivStatus.textContent = `Pixiv ${st.version} · ${st.loggedIn ? `logged in (#${st.userId})` : 'not logged in: log in at pixiv.net in Firefox for R-18, bookmarks and follows'} · ${st.today} of ${st.limit} requests today${st.pausedFor ? ` · paused ${Math.ceil(st.pausedFor / 60)} min (Pixiv asked)` : ''}${st.lastError ? ` · last answer: ${st.lastError}` : ''}`;
+                pixivLimit.value = String(st.limit);
+                return;
+            }
             const who = st.loggedIn ? `logged in as ${st.userName || 'you'} (#${st.userId})` : 'not logged in (no R-18, bookmarks or follows)';
             const pause = st.pausedFor ? ` · paused ${Math.ceil(st.pausedFor / 60)} min (Pixiv asked)` : '';
             pixivStatus.textContent = `Bridge ${st.version} running · ${who} · ${st.today} of ${st.limit} requests today${pause}${st.lastError ? ` · last answer: ${st.lastError}` : ''}`;
             pixivLimit.value = String(st.limit);
             pixivSettings().limit = st.limit;
         } catch (error) {
+            if (route === 'firefox') {
+                pixivStatus.textContent = `Pixiv through Firefox: ${String(error?.message || error)}`;
+                return;
+            }
             pixivStatus.textContent = `${String(error?.message || error)} It comes with the SillyTavern copy on the "sillytavern-pixiv" branch of github.com/mrd558955-cell/SillyImageSearch (ST-android: Manage ST → install from GitHub), and needs enableServerPlugins: true in SillyTavern's config.yaml.`;
         }
     };
     pixivBox.checked = pixivOn();
     pixivLimit.value = String(pixivSettings().limit || 400);
+    if (pixivOn()) {
+        showPixiv();
+    }
     pixivBox.addEventListener('change', () => {
         pixivSettings().enabled = pixivBox.checked;
         save();

@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.91.2';
+const VERSION = '2.91.3';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -3646,9 +3646,9 @@ async function fetchImageBlob(downloadUrl, variant, route) {
 }
 
 async function downloadImage(url, variants = ACCEPT_VARIANTS) {
-    const ugoira = String(url).match(/^\/api\/plugins\/pixiv-bridge\/ugoira-gif\/(\d+)$/);
+    const ugoira = String(url).match(UGOIRA);
     if (ugoira) {
-        return { blob: await ugoiraGif(ugoira[1]), format: 'gif' };
+        return { blob: (await ugoiraBlob(ugoira[1])).blob, format: 'gif' };
     }
     const errors = [];
     if (throughFirefox(url)) {
@@ -17537,7 +17537,40 @@ function animLimit() {
     return Number.isFinite(value) && value > 0 ? value * 1048576 : 0;
 }
 
+const UGOIRA = /^\/api\/plugins\/pixiv-bridge\/ugoira-gif\/(\d+)$/;
+const ugoiraMade = new Map();
+
+function ugoiraBlob(id) {
+    if (!ugoiraMade.has(id)) {
+        const job = ugoiraGif(id).then(blob => ({ blob, url: URL.createObjectURL(blob) }));
+        job.catch(() => ugoiraMade.delete(id));
+        ugoiraMade.set(id, job);
+        while (ugoiraMade.size > 4) {
+            const [oldest, old] = ugoiraMade.entries().next().value;
+            ugoiraMade.delete(oldest);
+            old.then(made => URL.revokeObjectURL(made.url)).catch(() => {});
+        }
+    }
+    return ugoiraMade.get(id);
+}
+
 function setPreviewSource(img, item, onStill = null) {
+    const ugoira = String(item.anim || '').match(UGOIRA);
+    if (ugoira) {
+        const note = el('small', 'stis-video-note stis-ugoira-note', 'Putting the Pixiv animation together…');
+        if (img.isConnected) {
+            img.after(note);
+        }
+        const make = () => ugoiraBlob(ugoira[1]).then(made => made.url).finally(() => note.remove());
+        make.anim = true;
+        const stills = throughFirefox(item.img || item.thumb) ? [() => firefoxImageUrl(item.img), () => firefoxImageUrl(item.thumb)] : [item.img, item.thumb];
+        cycleSources(img, [make, ...stills.filter(Boolean)], { loaded: via => {
+            if (via !== make) {
+                onStill?.();
+            }
+        } });
+        return;
+    }
     const site = item.siteFiles || {};
     const moving = [item.anim, item.anim ? site.full : '', item.anim ? fetcherLink(item.anim) : ''].filter(Boolean);
     const settled = via => {
@@ -19137,7 +19170,14 @@ async function openPicker(initialTags = null, focus = null) {
                         img.src = still;
                         note.firstChild.textContent = 'It did not load again: the site refuses it here, or it is too big for the phone. Open post shows it on the site. ';
                     };
-                    img.src = src.anim;
+                    const ugoira = String(src.anim || '').match(UGOIRA);
+                    if (ugoira) {
+                        ugoiraBlob(ugoira[1]).then(made => {
+                            img.src = made.url;
+                        }, () => img.onerror?.());
+                    } else {
+                        img.src = src.anim;
+                    }
                 });
                 note.appendChild(again);
                 img.after(note);

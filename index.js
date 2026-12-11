@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.90.0';
+const VERSION = '2.90.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -1365,6 +1365,8 @@ async function firefoxFetch(url, binary = false) {
     }
     if (reply.challenge || reply.needsCheck) {
         offerCheck(site);
+    } else if (reply.ok && firefox.offered.delete(site)) {
+        showCheckButtons();
     }
     return reply;
 }
@@ -1373,22 +1375,21 @@ function offerCheck(site) {
     if (firefox.offered.has(site) || firefox.passing.has(site)) {
         return;
     }
-    const toast = toastr.warning(`${site} asks for its Cloudflare check. Tap here when you are ready: Firefox opens the site so you can pass it, then comes back here.`, 'Image Search', {
-        timeOut: 0,
-        extendedTimeOut: 0,
-        closeButton: true,
-        tapToDismiss: false,
-        onclick: () => {
-            toastr.clear(toast);
-            firefoxCheck(site);
-        },
-        onCloseClick: () => firefox.offered.delete(site),
+    firefox.offered.set(site, Date.now());
+    showCheckButtons();
+}
+
+function showCheckButtons(extra = null) {
+    const waiting = [...firefox.offered.keys()];
+    new Set([...document.querySelectorAll('.stis-cf-btn'), ...(extra ? [extra] : [])]).forEach(button => {
+        button.hidden = !waiting.length || button.dataset.away === '1';
+        button.title = waiting.length ? `${waiting.join(', ')} ${waiting.length > 1 ? 'ask' : 'asks'} for its Cloudflare check. Tap when you are ready: Firefox opens the site so you can pass it, then comes back here.` : '';
     });
-    firefox.offered.set(site, toast);
 }
 
 async function firefoxCheck(site) {
     firefox.offered.delete(site);
+    showCheckButtons();
     if (firefox.passing.has(site)) {
         return firefox.passing.get(site);
     }
@@ -1407,7 +1408,7 @@ async function firefoxCheck(site) {
 async function firefoxRequest(url) {
     const reply = await firefoxFetch(url, false);
     if (reply.needsCheck && !reply.ok) {
-        throw new BlockedError(`${hostOf(url)} asks for its Cloudflare check in Firefox: tap the message about it when you are ready, then search again.`);
+        throw new BlockedError(`${hostOf(url)} asks for its Cloudflare check in Firefox: tap the blinking Check button next to Library when you are ready, then search again.`);
     }
     if (reply.missing || (reply.status === 0 && !reply.text)) {
         throw new BlockedError(reply.error || `Firefox could not reach ${hostOf(url)}.`);
@@ -1425,7 +1426,7 @@ async function firefoxRequest(url) {
 async function firefoxImage(url) {
     const reply = await firefoxFetch(url, true);
     if (!reply.ok || !reply.bytes) {
-        throw new Error(reply.challenge ? `${hostOf(url)} asks for its Cloudflare check in Firefox: tap the message about it when you are ready.` : `Firefox got ${reply.status || 'no answer'} for this picture${reply.error ? ` (${reply.error})` : ''}.`);
+        throw new Error(reply.challenge ? `${hostOf(url)} asks for its Cloudflare check in Firefox: tap the blinking Check button next to Library when you are ready.` : `Firefox got ${reply.status || 'no answer'} for this picture${reply.error ? ` (${reply.error})` : ''}.`);
     }
     const type = String(reply.type || '').split(';')[0].trim().toLowerCase();
     const blob = new Blob([reply.bytes], { type: type || 'application/octet-stream' });
@@ -17384,6 +17385,7 @@ async function openPicker(initialTags = null, focus = null) {
         libDupes: el('div', 'menu_button stis-lib-dupes'),
         libDupeHead: el('div', 'stis-dupe-head'),
         selectToggle: el('div', 'menu_button stis-tab stis-select-btn'),
+        cfCheck: el('div', 'menu_button stis-tab stis-cf-btn'),
         sites: el('div', 'stis-sites'),
         pixivBar: el('div', 'stis-pixiv-bar'),
         favs: el('div', 'stis-favs'),
@@ -17398,7 +17400,12 @@ async function openPicker(initialTags = null, focus = null) {
     ui.selectToggle.innerHTML = '<i class="fa-solid fa-list-ol"></i> Select';
     ui.selectToggle.title = 'Pick pictures in story order and save them as a sequence';
     ui.selectToggle.hidden = !(s.saveLocal && s.keepLibrary);
-    ui.tabs.append(ui.tabSearch, ui.tabLibrary, ui.selectToggle);
+    ui.cfCheck.innerHTML = '<i class="fa-solid fa-shield-halved"></i> Check';
+    ui.cfCheck.addEventListener('click', () => {
+        [...firefox.offered.keys()].forEach(site => firefoxCheck(site));
+    });
+    ui.tabs.append(ui.tabSearch, ui.tabLibrary, ui.cfCheck, ui.selectToggle);
+    showCheckButtons(ui.cfCheck);
     ui.selectBar.append(ui.selectInfo, ui.selectSave, ui.selectClear, ui.selectDone);
     ui.selectBar.hidden = true;
     ui.sites.hidden = true;
@@ -20740,6 +20747,8 @@ async function openPicker(initialTags = null, focus = null) {
         renderSites();
         ui.tabSearch.classList.toggle('stis-tab-on', !lib);
         ui.tabLibrary.classList.toggle('stis-tab-on', lib);
+        ui.cfCheck.dataset.away = lib ? '1' : '';
+        showCheckButtons(ui.cfCheck);
         releaseMedia(ui.preview);
         ui.preview.innerHTML = '';
         ui.preview.hidden = true;

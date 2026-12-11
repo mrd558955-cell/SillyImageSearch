@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.91.1';
+const VERSION = '2.91.2';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -1950,7 +1950,7 @@ const ENGINES = {
         url: (origin, tags, extra, page) => `${BRIDGE}/search?word=${encodeURIComponent(tags.join(' '))}&p=${page + 1}`,
         tags: (userTags, ratings) => {
             const p = pixivSettings();
-            const mode = ratings.general && !ratings.questionable && !ratings.explicit ? 'safe' : !ratings.general && !ratings.sensitive ? 'r18' : 'all';
+            const mode = !ratings.explicit ? 'safe' : !ratings.general && !ratings.sensitive && !ratings.questionable ? 'r18' : 'all';
             return [...userTags.map(pixivWord), `pixiv-mode:${mode}`, `pixiv-kind:${p.kind || 'all'}`, `pixiv-order:${p.order || 'date_d'}`, `pixiv-match:${p.match || 's_tag'}`, ...(p.hideAi ? ['pixiv-ai:hide'] : [])];
         },
         parse: result => {
@@ -2366,7 +2366,7 @@ async function fetchPage(entry, engineName, required, page, wanted = required, n
             kept: items.length,
             ...stats,
         };
-        return { items, done: posts.length < engine.pageSize, debug };
+        return { items, done: engineName === 'pixiv' ? Boolean(result.data?.done) : posts.length < engine.pageSize, debug };
     }
     return { items: [], done: true, debug: null };
 }

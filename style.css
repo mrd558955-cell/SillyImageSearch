@@ -2516,6 +2516,17 @@ textarea.stis-sent-prompt-text {
     align-items: center;
 }
 
+.stis-pixiv-words {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex-basis: 100%;
+}
+
+.stis-pixiv-word {
+    white-space: nowrap;
+}
+
 .stis-pixiv-bar > .stis-help {
     flex-basis: 100%;
     opacity: 0.7;

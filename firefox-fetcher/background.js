@@ -70,13 +70,13 @@ readPixivAllowed();
 browser.storage.onChanged.addListener(readPixivAllowed);
 
 browser.webRequest.onBeforeSendHeaders.addListener(details => {
-    if (!pixivAllowed) {
+    if (!pixivAllowed || /^https?:\/\/([^/]+\.)?pixiv\.net\//.test(details.originUrl || details.documentUrl || '')) {
         return {};
     }
     const headers = details.requestHeaders.filter(header => header.name.toLowerCase() !== 'referer');
     headers.push({ name: 'Referer', value: PIXIV_REFERER });
     return { requestHeaders: headers };
-}, { urls: ['*://*.pximg.net/*', '*://www.pixiv.net/ajax/*'] }, ['blocking', 'requestHeaders']);
+}, { urls: ['*://*.pximg.net/*', '*://www.pixiv.net/ajax/*', '*://www.pixiv.net/rpc/*'] }, ['blocking', 'requestHeaders']);
 
 function isChallenge(status, text) {
     return (status === 403 || status === 503 || status === 429) && /just a moment|cf-chl|cf_chl|challenge-platform|attention required|cf-mitigated/i.test(text);

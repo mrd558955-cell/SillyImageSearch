@@ -1950,7 +1950,7 @@ const ENGINES = {
         url: (origin, tags, extra, page) => `${BRIDGE}/search?word=${encodeURIComponent(tags.join(' '))}&p=${page + 1}`,
         tags: (userTags, ratings) => {
             const p = pixivSettings();
-            const mode = !ratings.explicit ? 'safe' : !ratings.general && !ratings.sensitive && !ratings.questionable ? 'r18' : 'all';
+            const mode = !ratings.explicit ? 'safe' : !ratings.general && !ratings.sensitive ? 'r18' : 'all';
             return [...userTags.map(pixivWord), `pixiv-mode:${mode}`, `pixiv-kind:${p.kind || 'all'}`, `pixiv-order:${p.order || 'date_d'}`, `pixiv-match:${p.match || 's_tag'}`, ...(p.hideAi ? ['pixiv-ai:hide'] : [])];
         },
         parse: result => {

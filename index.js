@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.91.3';
+const VERSION = '2.92.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -709,6 +709,13 @@ function pixivLearn(data) {
         }
     });
     keepPixivEnglish(pairs);
+    const artists = {};
+    items.forEach(item => {
+        if (item?.userId && item?.userName) {
+            artists[String(item.userId)] = String(item.userName);
+        }
+    });
+    keepPixivArtists(artists);
     const searched = (Array.isArray(data?.searched) ? data.searched : []).map(normalizeTag).filter(tag => plainTag(tag) && !JAPANESE.test(tag) && !knownSpelling(PIXIV, tag));
     for (const tag of searched) {
         const jp = Object.entries(pairs).find(([, en]) => en === tag)?.[0];
@@ -810,7 +817,28 @@ async function translatePixivTags(tags) {
     keepPixivEnglish(found);
 }
 
+function keepPixivArtists(names) {
+    const store = { ...deviceCache('pixivArtists') };
+    let changed = false;
+    for (const [id, name] of Object.entries(names)) {
+        if (id && name && store[id] !== name) {
+            store[id] = name;
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    const keys = Object.keys(store);
+    keys.slice(0, Math.max(0, keys.length - 3000)).forEach(key => delete store[key]);
+    keepDeviceCache('pixivArtists', store);
+}
+
 function pixivLabel(tag) {
+    const artist = String(tag).match(/^pixiv:user:(\d+)$/);
+    if (artist) {
+        return `artist: ${deviceCache('pixivArtists')[artist[1]] || `#${artist[1]}`}`;
+    }
     const en = JAPANESE.test(tag) ? pixivEnglish(tag) : '';
     return en ? `${tag} · ${en.replace(/_/g, ' ')}` : tag;
 }
@@ -1971,7 +1999,7 @@ const ENGINES = {
         family: () => [['pages']],
         rating: post => (Number(post.restrict) > 0 ? 'explicit' : 'general'),
         postTags: post => pixivTags(post.tags),
-        more: post => ({ pixivId: String(post.id), pageCount: Number(post.pages) || 1, title: String(post.title || ''), artist: String(post.userName || ''), ai: Boolean(post.ai), ...(post.kind === 'ugoira' ? { anim: `${BRIDGE}/ugoira-gif/${post.id}` } : {}) }),
+        more: post => ({ pixivId: String(post.id), pageCount: Number(post.pages) || 1, title: String(post.title || ''), artist: String(post.userName || ''), artistId: String(post.userId || ''), ai: Boolean(post.ai), ...(post.kind === 'ugoira' ? { anim: `${BRIDGE}/ugoira-gif/${post.id}` } : {}) }),
         familyItems: item => pixivFamily(item),
     },
     moebooru: {
@@ -17896,7 +17924,7 @@ async function openPicker(initialTags = null, focus = null) {
     const tabFrom = saved => ({ site: String(saved?.site || ''), tags: (Array.isArray(saved?.tags) ? saved.tags : []).map(String), required: (Array.isArray(saved?.required) ? saved.required : []).map(String), negatives: (Array.isArray(saved?.negatives) ? saved.negatives : []).map(String), browse: null, scroll: 0 });
     const searchTabs = [tabFrom(null), ...(Array.isArray(s.searchTabs) ? s.searchTabs.slice(1, MAX_SEARCH_TABS) : []).map(tabFrom)];
     let activeTab = 0;
-    const tabLabel = list => (list.length ? `${list.slice(0, 2).join(' ').replace(/_/g, ' ')}${list.length > 2 ? ` +${list.length - 2}` : ''}` : 'New search');
+    const tabLabel = list => (list.length ? `${list.slice(0, 2).map(pixivLabel).join(' ').replace(/_/g, ' ')}${list.length > 2 ? ` +${list.length - 2}` : ''}` : 'New search');
     const keepTab = () => {
         Object.assign(searchTabs[activeTab], { site: ui.site.value, tags: [...tags], required: requiredList(), negatives: [...negatives], browse, scroll: ui.grid.scrollTop });
     };
@@ -18982,6 +19010,16 @@ async function openPicker(initialTags = null, focus = null) {
         if (!previewState || ui.preview.hidden) {
             return;
         }
+        const members = previewMembers();
+        const at = members.indexOf(previewState.variant);
+        if (members.length > 1 && at >= 0 && at + delta >= 0 && at + delta < members.length) {
+            if (previewState.kind === 'entry') {
+                showEntry(previewState.target, members[at + delta]);
+            } else {
+                showPreview(previewState.target, members[at + delta]);
+            }
+            return;
+        }
         const list = previewList();
         const next = list.indexOf(previewState.target) + delta;
         if (next < 0) {
@@ -19235,7 +19273,7 @@ async function openPicker(initialTags = null, focus = null) {
         return { bar, img, link, main, below };
     }
 
-    function variantStrip(members, current, onChoose, numbered = false, owner = null) {
+    function variantStrip(members, current, onChoose, numbered = false, owner = null, pickFor = null) {
         const strip = el('div', 'stis-variants');
         members.forEach((member, index) => {
             const wrap = el('span', 'stis-variant-wrap');
@@ -19259,6 +19297,16 @@ async function openPicker(initialTags = null, focus = null) {
             }
             if (numbered) {
                 wrap.appendChild(el('span', 'stis-variant-num', String(index + 1)));
+            }
+            if (pickFor) {
+                const choice = pickFor(member);
+                const pickButton = el('span', 'stis-strip-pick', '+');
+                pickButton.dataset.key = choice.key;
+                pickButton.addEventListener('click', event => {
+                    event.stopPropagation();
+                    toggleSelect(choice);
+                });
+                wrap.appendChild(pickButton);
             }
             if (owner && member.role) {
                 const waiting = member.deduced?.some(d => !owner.report?.deduced?.[d.tag]?.confirmed);
@@ -19440,6 +19488,7 @@ async function openPicker(initialTags = null, focus = null) {
         ui.selectInfo.textContent = selection.length ? `${selection.length} selected, in story order` : 'Tap pictures in story order';
         ui.selectSave.classList.toggle('stis-disabled', selection.length < 2);
         ui.selectClear.hidden = !selection.length;
+        paintStripPicks();
         previewState?.paintSelect?.();
     }
 
@@ -20196,9 +20245,74 @@ async function openPicker(initialTags = null, focus = null) {
         return { rows, panel };
     }
 
+    function stripPlace(target) {
+        if (!previewState || previewState.target !== target || ui.preview.hidden) {
+            return null;
+        }
+        return { top: ui.preview.scrollTop, left: ui.preview.querySelector('.stis-variants')?.scrollLeft || 0 };
+    }
+
+    function restorePlace(place) {
+        const strip = ui.preview.querySelector('.stis-variants');
+        if (place) {
+            ui.preview.scrollTop = place.top;
+            if (strip) {
+                strip.scrollLeft = place.left;
+            }
+        }
+        const on = strip?.querySelector('.stis-variant-on')?.parentElement;
+        if (!on || !strip.clientWidth) {
+            return;
+        }
+        if (on.offsetLeft < strip.scrollLeft) {
+            strip.scrollLeft = Math.max(0, on.offsetLeft - 8);
+        } else if (on.offsetLeft + on.offsetWidth > strip.scrollLeft + strip.clientWidth) {
+            strip.scrollLeft = on.offsetLeft + on.offsetWidth - strip.clientWidth + 8;
+        }
+    }
+
+    function previewMembers() {
+        if (!previewState) {
+            return [];
+        }
+        if (previewState.kind === 'entry') {
+            return isMulti(previewState.target) ? previewState.target.variants : [];
+        }
+        return gridFamilies.get(familyKey(previewState.target))?.members || [];
+    }
+
+    function paintStripPicks() {
+        ui.preview.querySelectorAll('.stis-strip-pick').forEach(button => {
+            const index = selectionIndex(button.dataset.key);
+            button.textContent = index >= 0 ? String(index + 1) : '+';
+            button.classList.toggle('stis-strip-pick-on', index >= 0);
+            button.title = index >= 0 ? `Picture ${index + 1} of the sequence (tap to take it out)` : 'Add to the sequence, in the order you tap';
+        });
+    }
+
+    function openArtist(id, name) {
+        const token = `pixiv:user:${id}`;
+        keepPixivArtists({ [id]: name });
+        closePreview();
+        keepTab();
+        if (searchTabs.length < MAX_SEARCH_TABS) {
+            searchTabs.push(tabFrom({ site: PIXIV, tags: [token], required: [token] }));
+            showTab(searchTabs.length - 1);
+        } else {
+            ui.site.value = PIXIV;
+            negatives = [];
+            setTags([token], true, [token]);
+            renderSites();
+        }
+        storeTabs();
+        save();
+        runSearch();
+    }
+
     function showPreview(item, chosen = null) {
         const family = gridFamilies.get(familyKey(item));
         const current = chosen || item;
+        const place = stripPlace(item);
         const { bar, img, link, below } = previewShell(current, current.page, item, 'item');
         previewState.variant = current;
         if (s.saveLocal && !current.video) {
@@ -20216,13 +20330,57 @@ async function openPicker(initialTags = null, focus = null) {
             bar.before(tools.rows);
             below.appendChild(tools.panel);
         }
+        const position = bar.querySelector('.stis-pos');
+        const postBase = position?.textContent || '';
         const drawStrip = () => {
+            const left = stripHolder.querySelector('.stis-variants')?.scrollLeft;
             stripHolder.innerHTML = '';
-            if (family && family.members.length > 1) {
-                stripHolder.appendChild(variantStrip(family.members, current, member => showPreview(item, member)));
+            const several = Boolean(family && family.members.length > 1);
+            if (several) {
+                stripHolder.appendChild(variantStrip(family.members, current, member => showPreview(item, member), false, null, selecting && s.saveLocal && s.keepLibrary ? itemPick : null));
+                if (left !== undefined) {
+                    stripHolder.querySelector('.stis-variants').scrollLeft = left;
+                }
+                paintStripPicks();
             }
-            setButton.hidden = !family || family.members.length < 2 || !s.saveLocal || !s.keepLibrary;
+            if (position) {
+                const at = several ? family.members.indexOf(current) : -1;
+                position.textContent = at >= 0 ? `${postBase} · picture ${at + 1}/${family.members.length}` : postBase;
+            }
+            setButton.hidden = !several || !s.saveLocal || !s.keepLibrary;
+            sequenceButton.hidden = !several || !s.saveLocal || !s.keepLibrary;
+            paintSequenceButton();
         };
+        const sequenceButton = el('div', 'menu_button stis-act-sequence');
+        const paintSequenceButton = () => {
+            sequenceButton.textContent = !selecting ? 'Make a sequence' : selection.length >= 2 ? `Save as sequence (${selection.length})` : 'Tap + on the pictures, in order';
+            sequenceButton.classList.toggle('stis-disabled', selecting && selection.length < 2);
+            sequenceButton.title = !selecting ? 'Pick pictures of this post in the order you want, then save them as one sequence' : 'The + on each picture adds it to the sequence, numbered in the order you tap';
+        };
+        sequenceButton.addEventListener('click', () => {
+            if (!selecting) {
+                selecting = true;
+                ui.root.classList.add('stis-selecting');
+                ui.selectToggle.classList.add('stis-tab-on');
+                ui.selectBar.hidden = false;
+                paintSelection();
+                showPreview(item, current);
+                return;
+            }
+            if (selection.length >= 2) {
+                ui.selectSave.click();
+            }
+        });
+        const artistId = current.artistId || item.artistId;
+        if (artistId) {
+            const artistName = current.artist || item.artist || deviceCache('pixivArtists')[artistId] || `#${artistId}`;
+            const artistRow = el('div', 'stis-artist-row');
+            const see = el('span', 'stis-fchip stis-fchip-add', `See all by ${artistName}`);
+            see.title = 'Open this artist\'s works in a new search tab (one request to Pixiv)';
+            see.addEventListener('click', () => openArtist(artistId, artistName));
+            artistRow.append(el('small', 'stis-lib-filter-label', 'Artist'), see);
+            below.appendChild(artistRow);
+        }
         const setButton = el('div', 'menu_button stis-act-set', 'Save set');
         setButton.title = 'Save all versions of this picture as one library entry';
         setButton.addEventListener('click', async () => {
@@ -20243,6 +20401,7 @@ async function openPicker(initialTags = null, focus = null) {
             busy = false;
         });
         drawStrip();
+        restorePlace(place);
         if (family && !family.loaded && supportsFamily(item)) {
             const loadFamily = () => fetchFamily(item).then(members => {
                 mergeFamily(family, members);
@@ -20325,10 +20484,15 @@ async function openPicker(initialTags = null, focus = null) {
                 queueSave(current, [...tags]);
                 paintKeep();
             });
-            actionRow.append(keep, unsave, setButton);
+            actionRow.append(keep, unsave, setButton, sequenceButton);
         }
         if (selecting) {
             actionRow.append(selectButton(itemPick(current)));
+            const paintOne = previewState.paintSelect;
+            previewState.paintSelect = () => {
+                paintOne?.();
+                paintSequenceButton();
+            };
         }
         link.href = current.page || '#';
         img.alt = '';
@@ -20402,11 +20566,17 @@ async function openPicker(initialTags = null, focus = null) {
         const multi = isMulti(entry);
         const sequence = multi && entry.kind === 'sequence';
         const current = chosen || (multi ? entry.variants[0] : null);
+        const place = stripPlace(entry);
         const { bar, below } = previewShell(current?.url || entry.url, current?.source || entry.source, entry, 'entry');
         const navCount = bar.childElementCount;
         previewState.variant = current;
         if (multi) {
             bar.before(variantStrip(entry.variants, current, variant => showEntry(entry, variant), sequence, entry));
+            restorePlace(place);
+            const position = bar.querySelector('.stis-pos');
+            if (position) {
+                position.textContent += ` · picture ${Math.max(0, entry.variants.indexOf(current)) + 1}/${entry.variants.length}`;
+            }
         }
         const index = multi ? Math.max(0, entry.variants.indexOf(current)) : 0;
         const itemized = groupDescribed(entry) && Boolean(current);

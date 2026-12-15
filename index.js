@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.92.0';
+const VERSION = '2.92.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -15725,7 +15725,7 @@ function scoreLine(choice) {
 }
 
 function shortlistSize() {
-    return Math.min(60, Math.max(5, Number(settings().pickShortlist) || 30));
+    return Math.min(200, Math.max(5, Number(settings().pickShortlist) || 30));
 }
 
 function filterGroups() {
@@ -22175,7 +22175,7 @@ function buildSettings() {
                             <small class="stis-help">Filled in: {{story}}, {{typed}} (the chat box), {{wish}} (what you want), {{picture}}, {{focus}} (the main focus), {{looks}}, {{next}} (the next item of a sequence), {{continues}} (where the picture is in a sequence already shown in this chat), {{user}}, {{char}}. {{#typed}}…{{/typed}}, {{#wish}}…{{/wish}}, {{#focus}}…{{/focus}}, {{#continues}}…{{/continues}} and {{#next}}…{{/next}}: only when there is one. The answer needs lines like "1. …".</small>
                             <div id="st_imagesearch_lead_prompt_reset" class="menu_button">Reset this prompt</div>
                         </details>
-                        <div class="stis-set"><div class="st-imagesearch-row"><span>Pictures the AI compares</span><input type="number" min="5" max="60" id="st_imagesearch_pick_shortlist" class="text_pole"></div><small class="stis-help">Fewer is faster; a good picture ranked lower is not seen by the AI.</small></div>
+                        <div class="stis-set"><div class="st-imagesearch-row"><span>Pictures the AI compares</span><input type="number" min="5" max="200" id="st_imagesearch_pick_shortlist" class="text_pole"></div><small class="stis-help">Fewer is faster; a good picture ranked lower is not seen by the AI.</small></div>
                         <div class="stis-set"><div class="st-imagesearch-row"><span>Search by meaning</span><select id="st_imagesearch_meaning" class="text_pole"><option value="nanogpt">NanoGPT (uses your NanoGPT key)</option><option value="transformers">Local, on the SillyTavern server (free, slow on phones, downloads a model the first time)</option><option value="openai">OpenAI (needs an OpenAI key in SillyTavern)</option><option value="off">Off (keywords only)</option></select></div></div>
                         <div class="stis-set"><div class="st-imagesearch-row"><span>Embedding model</span><input type="text" id="st_imagesearch_meaning_model" class="text_pole" placeholder="text-embedding-3-small"></div><small class="stis-help">Empty = the default.</small></div>
                         <div class="stis-set">

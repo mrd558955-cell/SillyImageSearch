@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.92.1';
+const VERSION = '2.93.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -43,7 +43,8 @@ const DEFAULT_CARD_UPDATE_PROMPT = 'You are updating the filing cards of a rolep
 const DEFAULT_POSE_UPDATE_PROMPT = 'You are updating the filing cards of a roleplay picture library: only the pose and the mood of each picture. For each picture below you get its description and its tags.\n\n{{rules}}\n\nPictures:\n{{pictures}}';
 const DEFAULT_PIXIV_ENGLISH_PROMPT = 'These are Japanese tags from Pixiv, a Japanese art site. Give each one the English tag someone would search for on an image board: lowercase, a few words at most, like long hair, school uniform, hatsune miku. Give characters, series and artists their usual English or romaji names. When a tag is only an opinion, a popularity count (like 1000users入り) or a word with no clear meaning on its own, write none.\n\n{{tags}}\n\nReply with one line per tag, in the same order, and nothing else, like:\nタグ: english tag\nタグ: none';
 const DEFAULT_PIXIV_WORDS_PROMPT = 'Pixiv is a Japanese art site where works are tagged in Japanese. Someone wants works about "{{word}}". Give up to {{count}} Japanese tags that Pixiv users would most likely put on such works: the usual Japanese word for it, the katakana spelling of the English word, or the Japanese name of the character or series. Only words that are used as tags, no explanations.\n\nReply with one tag per line and nothing else.';
-const PROMPT_PARTS = { pixivEnglishPrompt: DEFAULT_PIXIV_ENGLISH_PROMPT, pixivWordsPrompt: DEFAULT_PIXIV_WORDS_PROMPT, gifNote: DEFAULT_GIF_NOTE, describeRules: DEFAULT_DESCRIBE_RULES, boardNote: DEFAULT_BOARD_NOTE, againPrompt: DEFAULT_AGAIN_PROMPT, loopNote: DEFAULT_LOOP_NOTE, oneMoving: DEFAULT_ONE_MOVING, forcePrompt: DEFAULT_FORCE_PROMPT, leadPrompt: DEFAULT_LEAD_PROMPT, showRule: DEFAULT_SHOW_RULE, spellPrompt: DEFAULT_SPELL_PROMPT, cardPrompt: DEFAULT_CARD_PROMPT, cardUpdatePrompt: DEFAULT_CARD_UPDATE_PROMPT, poseUpdatePrompt: DEFAULT_POSE_UPDATE_PROMPT };
+const DEFAULT_SLIDESHOW_NOTE = 'This picture is a slideshow (a GIF that shows {{slides}} different pictures one after the other, not one moving scene). {{frames}}{{#skipped}} It has {{total}} pictures in all; you get {{slides}} of them, spread from the start to the end.{{/skipped}} Each numbered picture is its own moment: the same people may appear in several, in different places, poses or outfits. Describe what the pictures show together; in Action, go through them in order (first…, then…, at the end…), and do not treat the changes between them as movement.';
+const PROMPT_PARTS = { slideshowNote: DEFAULT_SLIDESHOW_NOTE, pixivEnglishPrompt: DEFAULT_PIXIV_ENGLISH_PROMPT, pixivWordsPrompt: DEFAULT_PIXIV_WORDS_PROMPT, gifNote: DEFAULT_GIF_NOTE, describeRules: DEFAULT_DESCRIBE_RULES, boardNote: DEFAULT_BOARD_NOTE, againPrompt: DEFAULT_AGAIN_PROMPT, loopNote: DEFAULT_LOOP_NOTE, oneMoving: DEFAULT_ONE_MOVING, forcePrompt: DEFAULT_FORCE_PROMPT, leadPrompt: DEFAULT_LEAD_PROMPT, showRule: DEFAULT_SHOW_RULE, spellPrompt: DEFAULT_SPELL_PROMPT, cardPrompt: DEFAULT_CARD_PROMPT, cardUpdatePrompt: DEFAULT_CARD_UPDATE_PROMPT, poseUpdatePrompt: DEFAULT_POSE_UPDATE_PROMPT };
 
 function fillTemplate(text, values) {
     let out = String(text);
@@ -116,6 +117,9 @@ const DEFAULTS = {
     gifFrames: 3,
     gifFrameSize: 768,
     gifSheet: false,
+    slideshows: true,
+    slideHold: 0.4,
+    slideshowNote: '',
     huntTags: true,
     huntIqdb: true,
     keepLibrary: true,
@@ -5939,17 +5943,18 @@ function maxPictures() {
     return Math.max(1, Math.min(16, Math.round(Number(settings().maxPictures) || 8)));
 }
 
-async function frameSheets(images, maxSide = 768) {
+async function frameSheets(images, maxSide = 768, per = SHEET_FRAMES) {
     const sheets = [];
-    for (let start = 0; start < images.length; start += SHEET_FRAMES) {
-        sheets.push(await frameSheet(images.slice(start, start + SHEET_FRAMES), maxSide, start));
+    for (let start = 0; start < images.length; start += per) {
+        sheets.push(await frameSheet(images.slice(start, start + per), maxSide, start));
     }
+    sheets.per = per;
     return sheets;
 }
 
-function sheetWords(count, sheets) {
+function sheetWords(count, sheets, per = SHEET_FRAMES) {
     return sheets > 1
-        ? `${sheets} pictures holding ${count} moments, numbered 1 to ${count} in order across the pictures (picture 1 has moments 1 to ${Math.min(SHEET_FRAMES, count)}, picture 2 the next ones, and so on; in each picture left to right, then top to bottom)`
+        ? `${sheets} pictures holding ${count} moments, numbered 1 to ${count} in order across the pictures (picture 1 has moments 1 to ${Math.min(per, count)}, picture 2 the next ones, and so on; in each picture left to right, then top to bottom)`
         : `one picture with ${count} moments, numbered 1 to ${count} (left to right, then top to bottom)`;
 }
 
@@ -6012,6 +6017,37 @@ async function animationFrames(url, blob = null, most = 0, options = {}) {
             return null;
         }
         const s = settings();
+        let slides = null;
+        try {
+            slides = await findSlides(url, data, decoder, count);
+        } catch (error) {
+            console.warn('[Image Search] could not check for a slideshow', error);
+        }
+        if (slides) {
+            const room = maxPictures() * SLIDE_SHEET_MOST;
+            const wanted = Math.min(slides.length, room, most ? Math.max(2, most) : room);
+            const chosen = wanted >= slides.length ? slides : [...new Set(Array.from({ length: wanted }, (_, i) => Math.round(i * (slides.length - 1) / (wanted - 1))))].map(index => slides[index]);
+            const per = Math.min(SLIDE_SHEET_MOST, Math.max(SHEET_FRAMES, Math.ceil(chosen.length / maxPictures())));
+            const size = Math.min(2048, Math.max(128, Number(s.gifFrameSize) || 768));
+            const images = [];
+            try {
+                for (const slide of chosen) {
+                    images.push((await decoder.decode({ frameIndex: slide.pick })).image);
+                }
+                const sheet = await frameSheets(images, size, per);
+                const starts = [];
+                let time = 0;
+                const lengths = await frameLengths(data, decoder, count);
+                for (let i = 0; i < count; i++) {
+                    starts.push(Math.round(time * 10) / 10);
+                    time += lengths?.[i] || 0.1;
+                }
+                Object.assign(sheet, { count: images.length, sheet: true, clip: null, slideshow: { shown: chosen.length, total: slides.length }, picks: chosen.map(slide => slide.pick), total: count, times: chosen.map(slide => starts[slide.pick]) });
+                return sheet;
+            } finally {
+                images.forEach(image => image.close?.());
+            }
+        }
         const sheetsAllowed = s.gifSheet ? maxPictures() * SHEET_FRAMES : maxPictures();
         const clip = options.timed ? await clipOf(url, data, decoder, count) : null;
         const wanted = Math.min(count, 32, most || 32, sheetsAllowed, Math.max(1, Math.round(Number(s.gifFrames) || 3)), clip ? framesForLength(clip.seconds) : 32);
@@ -6046,6 +6082,101 @@ async function animationFrames(url, blob = null, most = 0, options = {}) {
     } finally {
         decoder.close?.();
     }
+}
+
+const SLIDE_SIDE = 24;
+const SLIDE_SAME = 4;
+const SLIDE_DRIFT = 8;
+const SLIDE_SHARE = 0.7;
+const SLIDE_MOST_FRAMES = 1200;
+const SLIDE_SHEET_MOST = 9;
+const slideInfo = new Map();
+
+function slideDistance(a, b) {
+    if (!a || !b || a.length !== b.length) {
+        return 255;
+    }
+    let sum = 0;
+    for (let i = 0; i < a.length; i += 4) {
+        sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]);
+    }
+    return sum / (a.length / 4) / 3;
+}
+
+async function frameLengths(data, decoder, count) {
+    let delays = null;
+    try {
+        delays = gifDelays(new Uint8Array(await data.slice(0, 16 * 1024 * 1024).arrayBuffer()));
+    } catch {
+        delays = null;
+    }
+    return delays && delays.length === count ? delays : null;
+}
+
+function slidesOf(pixels, lengths, hold) {
+    const runs = [];
+    let run = null;
+    pixels.forEach((frame, index) => {
+        const join = run && slideDistance(frame, pixels[index - 1]) < SLIDE_SAME && slideDistance(frame, pixels[run.first]) < SLIDE_DRIFT;
+        if (!join) {
+            run = { first: index, last: index, seconds: 0 };
+            runs.push(run);
+        }
+        run.last = index;
+        run.seconds += lengths[index];
+    });
+    const total = lengths.reduce((sum, value) => sum + value, 0);
+    const slides = [];
+    runs.filter(one => one.seconds >= hold).forEach(one => {
+        const before = slides[slides.length - 1];
+        if (before && slideDistance(pixels[one.first], pixels[before.first]) < SLIDE_DRIFT) {
+            for (let index = before.last + 1; index <= one.last; index++) {
+                before.seconds += lengths[index];
+            }
+            before.last = one.last;
+        } else {
+            slides.push({ ...one, pick: Math.round((one.first + one.last) / 2) });
+        }
+    });
+    const held = slides.reduce((sum, one) => sum + one.seconds, 0);
+    if (slides.length < 2 || !total || held / total < SLIDE_SHARE) {
+        return null;
+    }
+    return slides;
+}
+
+async function findSlides(url, data, decoder, count) {
+    const s = settings();
+    if (s.slideshows === false || count < 2 || count > SLIDE_MOST_FRAMES) {
+        return null;
+    }
+    const key = `${url}|${count}`;
+    if (slideInfo.has(key)) {
+        return slideInfo.get(key);
+    }
+    const lengths = await frameLengths(data, decoder, count) || [];
+    const pixels = [];
+    for (let frameIndex = 0; frameIndex < count; frameIndex++) {
+        const { image } = await decoder.decode({ frameIndex });
+        try {
+            pixels.push(framePixels(image, SLIDE_SIDE));
+            if (lengths.length < count) {
+                lengths[frameIndex] = Number(image.duration) > 0 ? Number(image.duration) / 1e6 : 0.1;
+            }
+        } finally {
+            image.close?.();
+        }
+        if (!pixels[frameIndex]) {
+            return null;
+        }
+    }
+    const hold = Math.max(0.1, Number(s.slideHold) || 0.4);
+    const slides = slidesOf(pixels, lengths.map(value => (Number(value) > 0 ? Number(value) : 0.1)), hold);
+    slideInfo.set(key, slides);
+    while (slideInfo.size > 30) {
+        slideInfo.delete(slideInfo.keys().next().value);
+    }
+    return slides;
 }
 
 const GIF_FRAMES_PER_SECOND = 2;
@@ -6122,7 +6253,7 @@ function rememberSent(url, part, view) {
 }
 
 function sentView(set) {
-    return { pictures: [...set], moments: set.count || set.length, times: set.times || null, picks: set.picks || null, total: set.total || 0, seconds: set.clip?.seconds || 0, loop: Boolean(set.clip?.loop) };
+    return { pictures: [...set], slideshow: set.slideshow || null, moments: set.count || set.length, times: set.times || null, picks: set.picks || null, total: set.total || 0, seconds: set.clip?.seconds || 0, loop: Boolean(set.clip?.loop) };
 }
 
 function framesForLength(seconds) {
@@ -6686,9 +6817,11 @@ async function requestDescription(url, tags, blob = null, locked = '', note = ''
         console.warn('[Image Search] could not read the animation frames', error);
     }
     let raw = '';
-    const framesText = set => `${gifNoteText(set, set.sheet
-        ? `You get ${sheetWords(set.count, set.length)}, evenly spread from the start to the end.`
-        : `You get ${set.count} moments from it, in order, evenly spread from the start to the end.`, extra.loopState ?? null)}\n\n${prompt}`;
+    const framesText = set => `${set.slideshow
+        ? fillTemplate(promptPart('slideshowNote'), { frames: `You get ${sheetWords(set.count, set.length, set.per)}, one per slide.`, slides: String(set.slideshow.shown), total: String(set.slideshow.total), skipped: set.slideshow.shown < set.slideshow.total ? 'yes' : '' })
+        : gifNoteText(set, set.sheet
+            ? `You get ${sheetWords(set.count, set.length)}, evenly spread from the start to the end.`
+            : `You get ${set.count} moments from it, in order, evenly spread from the start to the end.`, extra.loopState ?? null)}\n\n${prompt}`;
     if (extra.dryRun) {
         return frames?.count > 1 ? { dry: true, prompt: framesText(frames), view: sentView(frames) } : { dry: true, prompt, view: { pictures: [await imageDataUrl(url, blob)], moments: 0 } };
     }
@@ -6726,6 +6859,7 @@ async function requestDescription(url, tags, blob = null, locked = '', note = ''
     }
     parsed.animated = Boolean(frames?.length);
     parsed.clip = frames?.clip || null;
+    parsed.slideshow = frames?.slideshow || null;
     if (!parsed.text) {
         throw new Error('The vision model gave no description.');
     }
@@ -22063,6 +22197,7 @@ function buildSettings() {
                         <div class="stis-set"><div class="st-imagesearch-row stis-range-row"><span>GIF frames sent</span><input type="range" min="1" max="32" step="1" id="st_imagesearch_gif_frames"><b id="st_imagesearch_gif_frames_value" class="stis-range-value"></b></div><small class="stis-help">Spread from the start to the end of the GIF. More frames show more of the motion, and cost more. On a sheet, frames go 4 to a picture (2×2) so each stays big, numbered in order across the pictures.</small></div>
                         <div class="stis-set"><div class="st-imagesearch-row"><span>Most pictures in one request</span><input type="number" min="1" max="16" id="st_imagesearch_max_pictures" class="text_pole"></div><small class="stis-help">Frames are cut to fit (4 per picture on a sheet), and the second look sends fewer items at once. Lower it if your vision model refuses many pictures.</small></div>
                         <div class="stis-set"><div class="st-imagesearch-row"><span>GIF frame size</span><select id="st_imagesearch_gif_size" class="text_pole"><option value="384">384 px (cheapest)</option><option value="512">512 px</option><option value="768">768 px (default)</option><option value="1024">1024 px</option><option value="1536">1536 px</option><option value="2048">2048 px (most detail)</option></select></div></div>
+                        <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_slideshows"> <span>Find slideshows</span></label><small class="stis-help">Before a GIF is described, its frames are compared. When it is a slideshow (different pictures that each stay on screen a while, rather than movement), the vision model gets every picture once, on numbered grids of up to 9, instead of moments picked by length. Up to 9 × "Most pictures in one request" pictures; more are spread evenly.</small><div class="st-imagesearch-row"><span>A slide stays at least (seconds)</span><input type="number" min="0.1" max="5" step="0.1" id="st_imagesearch_slide_hold" class="text_pole"></div></div>
                         <div class="stis-set"><label class="checkbox_label"><input type="checkbox" id="st_imagesearch_gif_sheet"> <span>GIF frames on sheets</span></label><small class="stis-help">On: 4 frames per numbered picture (2×2), so up to 32 frames fit in 8 pictures. Off: one picture per frame, so at most as many frames as "Most pictures in one request".</small></div>
                         <div class="stis-set">
                             <div class="stis-label">Description prompt</div>
@@ -22077,6 +22212,10 @@ function buildSettings() {
                             <textarea id="st_imagesearch_gif_note" class="text_pole" rows="5"></textarea>
                             <small class="stis-help">Filled in: {{frames}} (how many moments and how they are laid out), {{seconds}} (the GIF's length), {{apart}} (seconds between moments). {{#seconds}}…{{/seconds}}: only when the length is known; {{#loop}}…{{/loop}}: only for a GIF whose last moment matches its first; {{#long}}…{{/long}}: only for GIFs of 5 s or more.</small>
                             <div id="st_imagesearch_gif_note_reset" class="menu_button">Reset GIF note</div>
+                            <div class="stis-label">Slideshow note (at the very top, for slideshow GIFs)</div>
+                            <textarea id="st_imagesearch_slideshow_note" class="text_pole" rows="5"></textarea>
+                            <small class="stis-help">Used instead of the GIF note when a GIF is a slideshow. Filled in: {{frames}} (how the pictures are laid out), {{slides}} (how many are sent), {{total}} (how many it has). {{#skipped}}…{{/skipped}}: only when it has more than fit.</small>
+                            <div id="st_imagesearch_slideshow_note_reset" class="menu_button">Reset slideshow note</div>
                             <div class="stis-label">Rules after the description prompt (every picture)</div>
                             <textarea id="st_imagesearch_describe_rules" class="text_pole" rows="8"></textarea>
                             <small class="stis-help">Filled in: {{tag_info}} (the definitions and your notes for the picture's important tags), {{tag_count}} (who the tags count). {{#tag_count}}…{{/tag_count}}: only when the tags count people.</small>
@@ -22836,10 +22975,12 @@ function buildSettings() {
         document.getElementById('st_imagesearch_gif_size').value = '768';
     }
     bind('st_imagesearch_gif_sheet', 'gifSheet', 'checked');
+    bind('st_imagesearch_slideshows', 'slideshows', 'checked');
+    bind('st_imagesearch_slide_hold', 'slideHold', 'number');
     bind('st_imagesearch_hunt', 'huntTags', 'checked');
     bind('st_imagesearch_hunt_iqdb', 'huntIqdb', 'checked');
     bind('st_imagesearch_vision_prompt', 'visionPrompt');
-    [['st_imagesearch_gif_note', 'gifNote'], ['st_imagesearch_describe_rules', 'describeRules'], ['st_imagesearch_board_note', 'boardNote'], ['st_imagesearch_again_prompt', 'againPrompt'], ['st_imagesearch_loop_note', 'loopNote'], ['st_imagesearch_one_moving', 'oneMoving'], ['st_imagesearch_force_prompt', 'forcePrompt'], ['st_imagesearch_lead_prompt', 'leadPrompt'], ['st_imagesearch_show_rule', 'showRule'], ['st_imagesearch_spell_prompt', 'spellPrompt'], ['st_imagesearch_pixiv_english_prompt', 'pixivEnglishPrompt'], ['st_imagesearch_pixiv_words_prompt', 'pixivWordsPrompt'], ['st_imagesearch_card_prompt', 'cardPrompt'], ['st_imagesearch_card_update_prompt', 'cardUpdatePrompt'], ['st_imagesearch_pose_update_prompt', 'poseUpdatePrompt']].forEach(([id, key]) => {
+    [['st_imagesearch_gif_note', 'gifNote'], ['st_imagesearch_slideshow_note', 'slideshowNote'], ['st_imagesearch_describe_rules', 'describeRules'], ['st_imagesearch_board_note', 'boardNote'], ['st_imagesearch_again_prompt', 'againPrompt'], ['st_imagesearch_loop_note', 'loopNote'], ['st_imagesearch_one_moving', 'oneMoving'], ['st_imagesearch_force_prompt', 'forcePrompt'], ['st_imagesearch_lead_prompt', 'leadPrompt'], ['st_imagesearch_show_rule', 'showRule'], ['st_imagesearch_spell_prompt', 'spellPrompt'], ['st_imagesearch_pixiv_english_prompt', 'pixivEnglishPrompt'], ['st_imagesearch_pixiv_words_prompt', 'pixivWordsPrompt'], ['st_imagesearch_card_prompt', 'cardPrompt'], ['st_imagesearch_card_update_prompt', 'cardUpdatePrompt'], ['st_imagesearch_pose_update_prompt', 'poseUpdatePrompt']].forEach(([id, key]) => {
         const area = document.getElementById(id);
         area.value = promptPart(key);
         const changed = () => {

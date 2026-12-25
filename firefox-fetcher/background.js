@@ -58,25 +58,58 @@ async function siteFor(url) {
 }
 
 const PIXIV_REFERER = 'https://www.pixiv.net/';
-let pixivAllowed = false;
+const PIXIV_RULES = [4101, 4102, 4103];
+let pixivListening = false;
 
-function readPixivAllowed() {
-    allowedSites().then(sites => {
-        pixivAllowed = sites.includes('pixiv.net');
-    });
-}
-
-readPixivAllowed();
-browser.storage.onChanged.addListener(readPixivAllowed);
-
-browser.webRequest.onBeforeSendHeaders.addListener(details => {
-    if (!pixivAllowed || /^https?:\/\/([^/]+\.)?pixiv\.net\//.test(details.originUrl || details.documentUrl || '')) {
+function pixivHeaders(details) {
+    if (/^https?:\/\/([^/]+\.)?pixiv\.net\//.test(details.originUrl || details.documentUrl || '')) {
         return {};
     }
     const headers = details.requestHeaders.filter(header => header.name.toLowerCase() !== 'referer');
     headers.push({ name: 'Referer', value: PIXIV_REFERER });
     return { requestHeaders: headers };
-}, { urls: ['*://*.pximg.net/*', '*://www.pixiv.net/ajax/*', '*://www.pixiv.net/rpc/*'] }, ['blocking', 'requestHeaders']);
+}
+
+function pixivRule(id, condition) {
+    return {
+        id,
+        priority: 1,
+        action: { type: 'modifyHeaders', requestHeaders: [{ header: 'referer', operation: 'set', value: PIXIV_REFERER }] },
+        condition: { ...condition, resourceTypes: ['xmlhttprequest'], excludedInitiatorDomains: ['pixiv.net'] },
+    };
+}
+
+async function pixivReferer(on) {
+    const rules = browser.declarativeNetRequest;
+    if (rules?.updateSessionRules) {
+        try {
+            await rules.updateSessionRules({
+                removeRuleIds: PIXIV_RULES,
+                addRules: on ? [
+                    pixivRule(4101, { requestDomains: ['pximg.net'] }),
+                    pixivRule(4102, { urlFilter: '||www.pixiv.net/ajax/' }),
+                    pixivRule(4103, { urlFilter: '||www.pixiv.net/rpc/' }),
+                ] : [],
+            });
+            return;
+        } catch {
+        }
+    }
+    if (on && !pixivListening) {
+        browser.webRequest.onBeforeSendHeaders.addListener(pixivHeaders, { urls: ['*://*.pximg.net/*', '*://www.pixiv.net/ajax/*', '*://www.pixiv.net/rpc/*'], types: ['xmlhttprequest'] }, ['blocking', 'requestHeaders']);
+        pixivListening = true;
+    } else if (!on && pixivListening) {
+        browser.webRequest.onBeforeSendHeaders.removeListener(pixivHeaders);
+        pixivListening = false;
+    }
+}
+
+function readPixivAllowed() {
+    allowedSites().then(sites => pixivReferer(sites.includes('pixiv.net')));
+}
+
+readPixivAllowed();
+browser.storage.onChanged.addListener(readPixivAllowed);
 
 function isChallenge(status, text) {
     return (status === 403 || status === 503 || status === 429) && /just a moment|cf-chl|cf_chl|challenge-platform|attention required|cf-mitigated/i.test(text);

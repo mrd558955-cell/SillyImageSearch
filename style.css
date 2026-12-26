@@ -2876,3 +2876,26 @@ textarea.stis-sent-prompt-text {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.45; }
 }
+
+.stis-lag-report {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: none;
+}
+
+.stis-lag-report[hidden] {
+    display: none;
+}
+
+.stis-lag-text {
+    font-family: monospace;
+    font-size: 0.75em;
+    white-space: pre;
+    max-height: 30vh;
+}
+
+.stis-lag-row {
+    display: flex;
+    gap: 6px;
+}

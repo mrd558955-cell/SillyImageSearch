@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.93.0';
+const VERSION = '2.94.0';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -17568,6 +17568,203 @@ function freshUrl(url) {
 
 const serverImages = new Map();
 
+const lag = { on: false, loadedAt: Date.now(), firstLibrary: null, steps: new Map(), blobs: new Map(), blobsMade: 0, blobsRevoked: 0, watchers: { made: 0, live: 0, targets: 0 }, intervals: new Set(), timer: null };
+
+(() => {
+    try {
+        const make = URL.createObjectURL?.bind(URL);
+        const revoke = URL.revokeObjectURL?.bind(URL);
+        if (make && revoke) {
+            URL.createObjectURL = object => {
+                const link = make(object);
+                lag.blobsMade++;
+                lag.blobs.set(link, Number(object?.size) || 0);
+                return link;
+            };
+            URL.revokeObjectURL = link => {
+                if (lag.blobs.delete(link)) {
+                    lag.blobsRevoked++;
+                }
+                return revoke(link);
+            };
+        }
+        const Watcher = window.IntersectionObserver;
+        if (typeof Watcher === 'function') {
+            window.IntersectionObserver = class extends Watcher {
+                constructor(...args) {
+                    super(...args);
+                    this.stisTargets = new Set();
+                    this.stisLive = true;
+                    lag.watchers.made++;
+                    lag.watchers.live++;
+                }
+                observe(target) {
+                    if (!this.stisTargets.has(target)) {
+                        this.stisTargets.add(target);
+                        lag.watchers.targets++;
+                    }
+                    return super.observe(target);
+                }
+                unobserve(target) {
+                    if (this.stisTargets.delete(target)) {
+                        lag.watchers.targets--;
+                    }
+                    return super.unobserve(target);
+                }
+                disconnect() {
+                    lag.watchers.targets -= this.stisTargets.size;
+                    this.stisTargets.clear();
+                    if (this.stisLive) {
+                        this.stisLive = false;
+                        lag.watchers.live--;
+                    }
+                    return super.disconnect();
+                }
+            };
+        }
+        const every = window.setInterval.bind(window);
+        const stopEvery = window.clearInterval.bind(window);
+        window.setInterval = (...args) => {
+            const id = every(...args);
+            lag.intervals.add(id);
+            return id;
+        };
+        window.clearInterval = id => {
+            lag.intervals.delete(id);
+            return stopEvery(id);
+        };
+    } catch (error) {
+        console.warn('[Image Search] lag check counters are off', error);
+    }
+})();
+
+function lagTimed(name, fn) {
+    return function (...args) {
+        if (!lag.on) {
+            return fn.apply(this, args);
+        }
+        const start = performance.now();
+        try {
+            return fn.apply(this, args);
+        } finally {
+            const step = lag.steps.get(name) || { ms: 0, calls: 0, worst: 0 };
+            const took = performance.now() - start;
+            step.ms += took;
+            step.calls++;
+            step.worst = Math.max(step.worst, took);
+            lag.steps.set(name, step);
+        }
+    };
+}
+
+function lagCounts() {
+    const imgs = [...document.querySelectorAll('img')];
+    const playing = imgs.filter(img => img.dataset.playing === '1');
+    const megabytes = bytes => Math.round(bytes / 1024 / 104.858) / 10;
+    let storage = 0;
+    try {
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            storage += key.length + (localStorage.getItem(key) || '').length;
+        }
+    } catch {
+        storage = -1;
+    }
+    return {
+        elements: document.getElementsByTagName('*').length,
+        pictures: imgs.length,
+        cells: document.querySelectorAll('.stis-cell').length,
+        pickers: document.querySelectorAll('.stis-picker').length,
+        previews: document.querySelectorAll('.stis-preview').length,
+        playing: playing.length,
+        playingSizes: playing.map(img => `${img.naturalWidth}×${img.naturalHeight}`).slice(0, 12),
+        videos: document.querySelectorAll('video').length,
+        videosPlaying: [...document.querySelectorAll('video')].filter(video => !video.paused).length,
+        blobs: lag.blobs.size,
+        blobMb: megabytes([...lag.blobs.values()].reduce((sum, size) => sum + size, 0)),
+        watchers: lag.watchers.live,
+        watched: lag.watchers.targets,
+        intervals: lag.intervals.size,
+        thumbsMade: thumbs.made.size,
+        thumbQueue: thumbs.queue.length,
+        serverPictures: serverImages.size,
+        serverMb: megabytes([...serverSizes.values()].reduce((sum, size) => sum + size, 0)),
+        bigPictures: bigLinks.size,
+        storageKb: storage < 0 ? -1 : Math.round(storage / 512),
+    };
+}
+
+function lagReport(result) {
+    const minutes = value => `${Math.round((Date.now() - value) / 60000)} min`;
+    const now = lagCounts();
+    const first = lag.firstLibrary?.counts;
+    const line = (label, key, unit = '') => `${label}: ${first ? `${first[key]}${unit} → ` : ''}${now[key]}${unit}`;
+    const steps = [...lag.steps.entries()].sort((a, b) => b[1].ms - a[1].ms).slice(0, 12).map(([name, step]) => `  ${name}: ${Math.round(step.ms)} ms in ${step.calls} calls (worst ${Math.round(step.worst)} ms)`);
+    const entries = library.entries || [];
+    return [
+        `Image Search lag check · ${VERSION} · ${navigator.userAgent.replace(/^.*?\((.*?)\).*?(Firefox\/[\d.]+)?.*$/, '$1 $2').trim()}`,
+        `Watched ${result.seconds} s · SillyTavern loaded ${minutes(lag.loadedAt)} ago${lag.firstLibrary ? ` · first library open ${minutes(lag.firstLibrary.at)} ago` : ''}`,
+        `Frames: ${result.frames} (${result.fps}/s) · slow over 50 ms: ${result.slow} · over 200 ms: ${result.verySlow} · worst ${result.worst} ms · timer late by up to ${result.late} ms`,
+        `Time in Image Search: ${Math.round([...lag.steps.values()].reduce((sum, step) => sum + step.ms, 0))} ms of ${result.seconds * 1000}`,
+        ...(steps.length ? steps : ['  (nothing measured)']),
+        `Library: ${entries.length} pictures · ${entries.filter(entry => entry.animated).length} animated · ${entries.filter(entry => (entry.variants || []).length > 1).length} sets or sequences`,
+        `Settings: GIFs playing at once ${libPlaying()} · animate ${settings().libAnimate !== false} · small cells ${Boolean(settings().libSmall)}`,
+        first ? 'Counts (first library open → now):' : 'Counts now:',
+        `  ${line('page elements', 'elements')} · ${line('pictures', 'pictures')} · ${line('grid cells', 'cells')}`,
+        `  ${line('pickers', 'pickers')} · ${line('previews', 'previews')}`,
+        `  ${line('GIFs playing', 'playing')} [${now.playingSizes.join(', ')}] · ${line('videos', 'videos')} (${now.videosPlaying} playing)`,
+        `  ${line('picture files held', 'blobs')} · ${line('their size', 'blobMb', ' MB')} · made ${lag.blobsMade}, freed ${lag.blobsRevoked}`,
+        `  ${line('watchers', 'watchers')} · ${line('watched items', 'watched')} · ${line('repeating timers', 'intervals')}`,
+        `  ${line('thumbnails made', 'thumbsMade')} · ${line('thumbnails waiting', 'thumbQueue')} · ${line('server pictures', 'serverPictures')} (${now.serverMb} MB) · ${line('big pictures', 'bigPictures')}`,
+        `  ${line('browser storage', 'storageKb', ' KB')}`,
+    ].join('\n');
+}
+
+function runLagCheck(seconds, onTick) {
+    return new Promise(resolve => {
+        lag.on = true;
+        lag.steps.clear();
+        const started = performance.now();
+        let last = started;
+        let frames = 0;
+        let slow = 0;
+        let verySlow = 0;
+        let worst = 0;
+        let late = 0;
+        let expected = Date.now() + 100;
+        const frame = now => {
+            const gap = now - last;
+            last = now;
+            frames++;
+            if (gap > 50) {
+                slow++;
+            }
+            if (gap > 200) {
+                verySlow++;
+            }
+            worst = Math.max(worst, gap);
+            if (now - started < seconds * 1000) {
+                requestAnimationFrame(frame);
+            }
+        };
+        requestAnimationFrame(frame);
+        const tick = () => {
+            late = Math.max(late, Date.now() - expected);
+            const left = Math.ceil(seconds - (performance.now() - started) / 1000);
+            if (left > 0) {
+                onTick?.(left);
+                expected = Date.now() + 100;
+                setTimeout(tick, 100);
+                return;
+            }
+            lag.on = false;
+            resolve({ seconds, frames, fps: Math.round(frames / seconds), slow, verySlow, worst: Math.round(worst), late: Math.max(0, Math.round(late)) });
+        };
+        setTimeout(tick, 100);
+    });
+}
+
+
 const BIG_KEEP = 4 * 1024 * 1024;
 const KEEP_TOTAL = 80 * 1024 * 1024;
 const bigLinks = new Map();
@@ -17792,6 +17989,13 @@ function bindPress(cell, onTap, onLong) {
     });
 }
 
+showThumb = lagTimed('grid picture: load', showThumb);
+thumbFor = lagTimed('thumbnail: make', thumbFor);
+serverImageUrl = lagTimed('picture file: fetch', serverImageUrl);
+cycleSources = lagTimed('preview: picture', cycleSources);
+makeFilterPicker = lagTimed('filters: build', makeFilterPicker);
+gridMedia = lagTimed('grid: GIF player', gridMedia);
+
 async function openPicker(initialTags = null, focus = null) {
     const s = settings();
     const c = ctx();
@@ -17838,6 +18042,8 @@ async function openPicker(initialTags = null, focus = null) {
         libGrid: el('div', 'stis-grid'),
         libFilters: el('div', 'stis-lib-filters'),
         libBar: el('div', 'stis-lib-bar'),
+        libLag: el('div', 'menu_button stis-lib-lag'),
+        libLagReport: el('div', 'stis-lag-report'),
         libOrder: el('div', 'stis-lib-order'),
         libSize: el('div', 'menu_button stis-lib-size'),
         libClear: el('div', 'menu_button stis-lib-clear', 'Clear all'),
@@ -17872,9 +18078,52 @@ async function openPicker(initialTags = null, focus = null) {
     ui.libClear.title = 'Remove the search and every filter, and show the whole library';
     ui.libDupes.innerHTML = '<i class="fa-regular fa-copy"></i>';
     ui.libDupes.title = 'Find duplicates: the same post, the same file, or pictures that look the same';
-    ui.libBar.append(ui.libOrder, ui.libClear, ui.libDupes, ui.libSize);
+    ui.libLag.innerHTML = '<i class="fa-solid fa-stopwatch"></i>';
+    ui.libLag.title = 'Lag check: watches for 30 seconds while you use the gallery, then gives a report to copy';
+    ui.libLagReport.hidden = true;
+    ui.libLag.addEventListener('click', async () => {
+        if (lag.on) {
+            return;
+        }
+        ui.libLagReport.hidden = false;
+        ui.libLagReport.innerHTML = '';
+        const note = el('div', 'stis-help', 'Checking for 30 s: scroll, open a few pictures and a filing card, like usual.');
+        ui.libLagReport.appendChild(note);
+        ui.libLag.classList.add('stis-tab-on');
+        const result = await runLagCheck(30, left => {
+            ui.libLag.textContent = `${left} s`;
+        });
+        ui.libLag.classList.remove('stis-tab-on');
+        ui.libLag.innerHTML = '<i class="fa-solid fa-stopwatch"></i>';
+        const text = lagReport(result);
+        ui.libLagReport.innerHTML = '';
+        const box = el('textarea', 'text_pole stis-lag-text');
+        box.readOnly = true;
+        box.rows = 12;
+        box.value = text;
+        const copy = el('div', 'menu_button', 'Copy report');
+        copy.addEventListener('click', async () => {
+            try {
+                await navigator.clipboard.writeText(text);
+                copy.textContent = 'Copied';
+            } catch {
+                box.select();
+                document.execCommand?.('copy');
+                copy.textContent = 'Selected: copy it';
+            }
+        });
+        const close = el('div', 'menu_button', 'Close');
+        close.addEventListener('click', () => {
+            ui.libLagReport.hidden = true;
+            ui.libLagReport.innerHTML = '';
+        });
+        const row = el('div', 'stis-lag-row');
+        row.append(copy, close);
+        ui.libLagReport.append(box, row);
+    });
+    ui.libBar.append(ui.libOrder, ui.libClear, ui.libDupes, ui.libSize, ui.libLag);
     ui.libDupeHead.hidden = true;
-    ui.libraryView.append(ui.libSearch, ui.libBar, ui.libFilters, ui.libDupeHead, ui.libGrid);
+    ui.libraryView.append(ui.libSearch, ui.libBar, ui.libLagReport, ui.libFilters, ui.libDupeHead, ui.libGrid);
     ui.libraryView.hidden = true;
     ui.input.type = 'text';
     ui.input.placeholder = 'add tag (-tag to exclude), Enter';
@@ -18026,6 +18275,12 @@ async function openPicker(initialTags = null, focus = null) {
     let libPager = null;
     let libShown = 0;
     const LIB_PAGE = 60;
+    renderLibrary = lagTimed('library: draw', renderLibrary);
+    libCell = lagTimed('library: one cell', libCell);
+    renderLibFilters = lagTimed('library: filters', renderLibFilters);
+    showEntry = lagTimed('library: open picture', showEntry);
+    showPreview = lagTimed('search: open picture', showPreview);
+    tagSection = lagTimed('picture: tag list', tagSection);
     const libPicker = makeFilterPicker(() => renderLibrary());
     const libFilter = libPicker.state;
 
@@ -21530,6 +21785,12 @@ async function openPicker(initialTags = null, focus = null) {
         ui.tabLibrary.classList.toggle('stis-tab-on', lib);
         ui.cfCheck.dataset.away = lib ? '1' : '';
         showCheckButtons(ui.cfCheck);
+        if (lib && !lag.firstLibrary) {
+            lag.firstLibrary = { at: Date.now(), counts: lagCounts() };
+            setTimeout(() => {
+                lag.firstLibrary.counts = lagCounts();
+            }, 4000);
+        }
         releaseMedia(ui.preview);
         ui.preview.innerHTML = '';
         ui.preview.hidden = true;

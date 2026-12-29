@@ -1,6 +1,6 @@
 const MODULE = 'st_imagesearch';
 const PROMPT_KEY = 'st_imagesearch_instruction';
-const VERSION = '2.94.0';
+const VERSION = '2.94.1';
 const BATCH = 24;
 const MAX_PAGE_CALLS = 3;
 const RANK_WINDOW = 150;
@@ -19250,7 +19250,7 @@ async function openPicker(initialTags = null, focus = null) {
         }
         const rect = ui.sentinel.getBoundingClientRect();
         const box = ui.grid.getBoundingClientRect();
-        if (!current.done && rect.top < box.bottom + 200) {
+        if (!current.done && !ui.grid.hidden && !ui.root.hidden && rect.top < box.bottom + 200) {
             pump();
         }
     };
